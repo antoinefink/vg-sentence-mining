@@ -50,6 +50,7 @@ struct AnkiSettingsSection: View {
                     Button("Save export settings", action: model.saveAnkiSettings)
                         .disabled(model.refreshingAnki || !model.loadingAnkiFields.isEmpty)
                     if let status = model.settingsStatus { Text(status).foregroundStyle(.secondary) }
+                    if let error = model.ankiError { errorLabel(error) }
                 }
             }
         }
@@ -75,13 +76,17 @@ struct AnkiSettingsSection: View {
             Text("In Meguri, turn on AnkiConnect in Settings → Integrations. In Anki, enable the AnkiConnect add-on.")
                 .foregroundStyle(.secondary)
         }
-        if let error = model.ankiError {
-            Label(error, systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+        if let error = model.ankiError, model.ankiCatalog?.profileName == nil {
+            errorLabel(error)
         }
         Button(model.ankiCatalog == nil ? "Connect" : "Refresh connection", action: model.refreshAnki)
             .disabled(model.refreshingAnki)
+    }
+
+    private func errorLabel(_ message: String) -> some View {
+        Label(message, systemImage: "exclamationmark.triangle")
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
     }
 
     private func mappingSection(fields: [String]) -> some View {

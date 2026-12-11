@@ -602,13 +602,13 @@ import ScreenCaptureKit
     func refreshAnki() {
         guard !refreshingAnki else { return }
         refreshingAnki = true; ankiError = nil; settingsStatus = nil
+        ankiFieldRequests.removeAll()
+        loadingAnkiFields.removeAll()
         Task {
             defer { refreshingAnki = false }
             do {
                 let client = AnkiClient()
                 let catalog = try await client.catalog()
-                ankiFieldRequests.removeAll()
-                loadingAnkiFields.removeAll()
                 guard let profile = catalog.profileName else {
                     ankiCatalog = catalog
                     return

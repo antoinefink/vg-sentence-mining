@@ -54,6 +54,22 @@ class InstallerTests(unittest.TestCase):
                 self.assertFalse(installed.exists())
                 self.assertEqual(cached.read_bytes(), b"corrupt")
 
+    def test_cohere_can_download_after_a_broken_cache_and_invalid_shared_install(self):
+        repository, revision, filename = installer.MODELS["cohere-transcribe-2.0"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cached = root / ".cache/huggingface/hub" / ("models--" + repository.replace("/", "--")) / "snapshots" / revision / filename
+            cached.parent.mkdir(parents=True)
+            cached.symlink_to(cached)
+            original = root / "original-weights"
+            original.write_bytes(b"corrupt")
+            installed = root / filename
+            installed.hardlink_to(original)
+            with patch.object(Path, "home", return_value=root), patch.object(installer, "COHERE_SIZE", 7), patch.object(installer, "emit"):
+                self.assertFalse(installer.reuse_cohere(installed, repository, revision))
+            self.assertFalse(installed.exists())
+            self.assertEqual(original.read_bytes(), b"corrupt")
+
     def test_only_the_requested_model_is_downloaded_and_published(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

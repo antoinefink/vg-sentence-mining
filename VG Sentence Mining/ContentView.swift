@@ -21,20 +21,11 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .toolbar {
             if model.recording || !model.rows.isEmpty {
-                ToolbarItem(placement: .principal) {
-                    if model.recording {
-                        Label(model.sourceName, systemImage: "record.circle.fill")
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.red, .primary)
-                            .accessibilityLabel("Capturing \(model.sourceName)")
-                    } else {
-                        Text("Recent Dialogue").font(.headline)
-                    }
-                }
-                ToolbarItemGroup {
+                ToolbarItemGroup(placement: .primaryAction) {
                     if model.transcriptionModel.supportsGlossary { GameGlossaryPicker(model: model) }
                     if model.recording {
                         Button("Stop Capture", systemImage: "stop.fill", action: model.stop)
+                            .labelStyle(.titleAndIcon)
                             .disabled(model.stopping)
                     } else {
                         Button("New Capture…", systemImage: "record.circle", action: openCaptureSetup)
@@ -80,7 +71,7 @@ struct ContentView: View {
 
     private var welcome: some View {
         ContentUnavailableView {
-            Label(model.recording ? "Listening for dialogue" : "Mine words as you play", systemImage: "text.bubble")
+            Label(model.recording ? "Listening to \(model.sourceName)" : "Mine words as you play", systemImage: "text.bubble")
         } description: {
             Text(model.recording
                  ? "Play your game, then return here to choose a word."
@@ -103,7 +94,7 @@ struct ContentView: View {
     }
 
     private func openCaptureSetup() {
-        if model.modelsReady {
+        if model.modelsReady && model.installingModel == nil {
             showingCaptureSetup = true
         } else {
             model.settingsPage = .speech
@@ -115,8 +106,17 @@ struct ContentView: View {
         ScrollViewReader { scroll in
             VStack(spacing: 0) {
                 HStack {
+                    if model.recording {
+                        Label {
+                            Text(model.sourceName).lineLimit(1)
+                        } icon: {
+                            Image(systemName: "circle.fill").font(.caption2).foregroundStyle(.red)
+                        }
+                        .accessibilityLabel("Recording \(model.sourceName)")
+                    }
                     Text("\((model.rows.first?.language ?? model.language).name) · Last 30 minutes")
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     Spacer()
                     if !followingLive {
                         Button("Jump to latest", systemImage: "arrow.down") {
@@ -163,6 +163,8 @@ private struct CaptureSetupView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openSettings) private var openSettings
+    @ScaledMetric private var formHeight = 128.0
+    @ScaledMetric private var glossaryRowHeight = 37.0
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Start Capture")
@@ -188,8 +190,7 @@ private struct CaptureSetupView: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
-            .scrollDisabled(true)
-            .frame(height: model.transcriptionModel.supportsGlossary ? 145 : 108)
+            .frame(height: formHeight + (model.transcriptionModel.supportsGlossary ? glossaryRowHeight : 0))
             if let status = model.languageStatus {
                 Text(status).font(.callout).foregroundStyle(.secondary)
             }

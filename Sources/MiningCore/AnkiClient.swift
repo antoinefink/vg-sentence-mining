@@ -2,16 +2,9 @@ import CryptoKit
 import Foundation
 
 public struct AnkiClient: Sendable {
-    private let endpoint: URL
+    private let endpoint = URL(string: "http://127.0.0.1:8765")!
     private let session: URLSession
-    public init(session: URLSession = .shared) {
-        self.init(endpoint: URL(string: "http://127.0.0.1:8765")!, session: session)
-    }
-
-    init(endpoint: URL, session: URLSession = .shared) {
-        self.endpoint = endpoint
-        self.session = session
-    }
+    public init(session: URLSession = .shared) { self.session = session }
 
     public func decks() async throws -> [String] {
         guard let result = try await call("deckNames") as? [String] else { throw MiningError.message("Anki returned an unexpected deck list.") }
@@ -92,7 +85,7 @@ public struct AnkiClient: Sendable {
                              screenshot: Data, sentenceAudio: Data, wordAudio: Data) async throws -> Int64 {
         let audio = try await Self.normalize(wordAudio: wordAudio, sentenceAudio: sentenceAudio)
         try Task.checkCancellation()
-        guard try await isMeguri() else { throw MiningError.message("Meguri’s mining bridge is unavailable. Reconnect in Card Export settings.") }
+        guard try await isMeguri() else { throw Self.meguriUnavailable }
         func attachment(_ bytes: Data, mimeType: String, source: String) -> [String: String] {
             ["id": SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
              source: "data:\(mimeType);base64,\(bytes.base64EncodedString())"]
@@ -108,7 +101,7 @@ public struct AnkiClient: Sendable {
         ]
         let result: MeguriReceipt = try await meguriRequest("receive", payload: payload)
         guard result.success == true, result.created == true, let id = result.id, id > 0 else {
-            throw MiningError.message(result.error ?? "Meguri did not confirm that the note was added.")
+            throw MiningError.message(result.errorMessage ?? "Meguri did not confirm that the note was added.")
         }
         return id
     }
@@ -126,18 +119,39 @@ public struct AnkiClient: Sendable {
         let created: Bool?
         let id: Int64?
         let error: String?
+        var errorMessage: String? { error.flatMap { $0.isEmpty ? nil : $0 } }
     }
+
+    private static let meguriUnavailable = MiningError.message("Couldn’t reach Meguri. Keep it open with AnkiConnect enabled in Settings → Integrations.")
 
     private func isMeguri() async throws -> Bool {
         do {
-            let hello: MeguriHello = try await meguriRequest("anki-hello")
+            let (data, status) = try await meguriResponse("anki-hello")
+            guard status == 200, let hello = try? JSONDecoder().decode(MeguriHello.self, from: data) else { return false }
             return hello.status == "connect" && hello.port == endpoint.port
-        } catch is DecodingError {
+        } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .timedOut {
             return false
         }
     }
 
     private func meguriRequest<T: Decodable>(_ path: String, payload: [String: Any]? = nil) async throws -> T {
+        let data: Data
+        let status: Int?
+        do {
+            (data, status) = try await meguriResponse(path, payload: payload)
+        } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .timedOut {
+            throw Self.meguriUnavailable
+        }
+        guard status == 200 else {
+            if let message = (try? JSONDecoder().decode(MeguriReceipt.self, from: data))?.errorMessage {
+                throw MiningError.message(message)
+            }
+            throw MiningError.message("Meguri’s mining bridge returned an unexpected response for /\(path).")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func meguriResponse(_ path: String, payload: [String: Any]? = nil) async throws -> (Data, Int?) {
         var request = URLRequest(url: endpoint.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData)
         request.timeoutInterval = payload == nil ? 5 : 30
         if let payload {
@@ -146,13 +160,7 @@ public struct AnkiClient: Sendable {
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         }
         let (data, response) = try await session.data(for: request, delegate: LoopbackRequestDelegate())
-        guard let status = (response as? HTTPURLResponse)?.statusCode, status == 200 else {
-            if let message = (try? JSONDecoder().decode(MeguriReceipt.self, from: data))?.error {
-                throw MiningError.message(message)
-            }
-            throw MiningError.message("Meguri’s mining bridge returned an unexpected response for /\(path).")
-        }
-        return try JSONDecoder().decode(T.self, from: data)
+        return (data, (response as? HTTPURLResponse)?.statusCode)
     }
 
     private func call(_ action: String, parameters: [String: Any] = [:]) async throws -> Any {

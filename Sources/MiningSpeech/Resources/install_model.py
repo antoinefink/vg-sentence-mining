@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import time
 
@@ -60,7 +59,7 @@ def reuse_cohere(path, repository, revision):
             with source.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != COHERE_SHA256:
                     continue
-        except FileNotFoundError:
+        except (OSError, RuntimeError):
             continue
         if candidate == cached:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,16 +69,19 @@ def reuse_cohere(path, repository, revision):
                 try:
                     os.link(source, staging)
                 except OSError as error:
-                    if error.errno != errno.EXDEV:
+                    if error.errno not in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.EMLINK):
                         raise
                     staging.symlink_to(source)
                 staging.replace(path)
+            except OSError:
+                # The cache can disappear, or the destination volume may not allow links.
+                continue
             finally:
                 staging.unlink(missing_ok=True)
             emit("Using the Cohere model from Handy’s cache.")
         return True
     # Never let a download write through an old shared link.
-    if path.is_symlink():
+    if path.is_symlink() or path.is_file():
         path.unlink()
     return False
 
@@ -97,12 +99,8 @@ def download(destination, model):
         site = folder / filename if filename else folder
         entries[name] = {"path": str(site.relative_to(destination / "Models")),
                          "repository": repository, "revision": revision}
-        if name == "cohere-transcribe-2.0":
-            if reuse_cohere(site, repository, revision):
-                continue
-            folder.mkdir(parents=True, exist_ok=True)
-            if shutil.disk_usage(folder).free < COHERE_SIZE:
-                raise ValueError("Free at least 2.4 GB to download Cohere Transcribe 2, or choose another speech folder.")
+        if name == "cohere-transcribe-2.0" and reuse_cohere(site, repository, revision):
+            continue
         info = HfApi(token=False).model_info(repository, revision=revision, files_metadata=True)
         if info.sha != revision:
             raise ValueError("The model revision could not be verified.")

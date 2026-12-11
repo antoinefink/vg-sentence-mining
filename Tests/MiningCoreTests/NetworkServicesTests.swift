@@ -323,6 +323,24 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
     }
 
     @Test(arguments: [true, false])
+    func aMissingMeguriEndpointPreservesTheOriginalAnkiConnectError(connectionLost: Bool) async throws {
+        let paths = Mutex<[String]>([])
+        let network = session { request in
+            let url = try #require(request.url)
+            paths.withLock { $0.append(url.path) }
+            let isGreeting = url.path == "/anki-hello"
+            if isGreeting && connectionLost { throw URLError(.cannotConnectToHost) }
+            let body = Data(#"{"result":null,"error":"unsupported action"}"#.utf8)
+            return (HTTPURLResponse(url: url, statusCode: isGreeting ? 404 : 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+        let error = await #expect(throws: MiningError.self) {
+            try await AnkiClient(session: network).catalog()
+        }
+        #expect(error?.localizedDescription == "unsupported action")
+        #expect(paths.withLock { Array($0.dropFirst()) } == ["/anki-hello"])
+    }
+
+    @Test(arguments: [true, false])
     func meguriExportsTextAndEmbeddedMediaAndSurfacesRejections(receivesCard: Bool) async throws {
         let requests = Mutex<[URLRequest]>([])
         let wordAudio = try AudioFixture.wave(amplitude: 0.02)
