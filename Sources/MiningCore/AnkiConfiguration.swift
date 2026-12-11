@@ -89,7 +89,10 @@ public struct AnkiPreferences: Codable, Equatable, Sendable {
 }
 
 public struct AnkiCatalog: Sendable {
-    public let profileName: String
+    // Meguri's mining bridge serves the open collection without Anki profiles.
+    public let profileName: String?
     public let decks: [String]
     public let noteTypes: [String]
+    public var isMeguri: Bool { profileName == nil }
+    public var appName: String { isMeguri ? "Meguri" : "Anki" }
 }

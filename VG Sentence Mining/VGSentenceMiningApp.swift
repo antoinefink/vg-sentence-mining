@@ -9,7 +9,6 @@ import SwiftUI
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.discardTemporaryData() }
         }
         .defaultSize(width: 1120, height: 800)
-        .windowStyle(.hiddenTitleBar)
         Settings { SettingsView(model: model) }
             .defaultSize(width: 680, height: 740)
             .windowResizability(.contentMinSize)

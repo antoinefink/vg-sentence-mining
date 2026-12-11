@@ -2,7 +2,7 @@
 
 ## In-app installation
 
-Choose **Set up speech recognition** on the welcome screen, or open
+Choose **Speech Settings…** on the welcome screen, or open
 **Settings → Speech**. Choose **Install** beside the model you need.
 Downloads default to `~/Library/Application Support/VG Sentence Mining`.
 No Homebrew, Python installation, terminal commands, or developer tools are required.
@@ -12,11 +12,17 @@ Each model has a separate Python environment under `SpeechRuntime/Environments`.
 The installer uses the checksum-verified [uv 0.13.7 release](https://github.com/astral-sh/uv/releases/tag/0.13.7)
 to obtain a private Python 3.12.11 and hash-locked wheels from PyPI.
 Parakeet uses the published [transcribe-cpp 0.4.1](https://pypi.org/project/transcribe-cpp/0.4.1/) native Metal wheel.
+Cohere Transcribe 2 uses [transcribe-cpp 0.6.0](https://pypi.org/project/transcribe-cpp/0.6.0/).
 Other runtime dependencies are installed only for their selected model.
 The bundled `Requirements/*.txt` files pin all packages and hashes; `.in` files record direct requirements.
 
 Model downloads use pinned Hugging Face revisions. The installer checks file sizes
 and LFS SHA-256 hashes before publishing model entries in `manifest.json`.
+Cohere first checks Handy’s pinned Q8 download in the default Hugging Face cache.
+If the file passes verification, the app hard-links it on the same volume or
+references it across volumes. A cross-volume installation uses that cached file
+while it remains available. Without a verified cache file, the installer downloads
+its own copy.
 Qwen installs its aligner together with its recognizer. Unrelated model entries
 and older manually installed runtimes are preserved.
 Cancellation leaves partial downloads available for retry. Failed installations
@@ -33,19 +39,19 @@ docker run --rm --network none -v "$PWD:/workspace:ro" -w /workspace \
   python:3.12-slim python -m unittest discover -s tools/SpeechRuntime -p 'test_*.py'
 ```
 
-The optional native installation check downloads only Parakeet into the configured
-speech folder and loads the recognition and shared models:
+The optional native installation check installs Parakeet by default and loads
+the recognition and shared models. Set `VG_INSTALL_MODEL` to install another model:
 
 ```sh
-VG_INSTALL_INTEGRATION=1 xcrun swift test -c release --filter modelInstallationIntegration
+VG_INSTALL_INTEGRATION=1 VG_INSTALL_MODEL=cohere-transcribe-2.0 xcrun swift test -c release --filter modelInstallationIntegration
 ```
 
 ## Retained offline assets
 
 The app runs one persistent local ASR process, selected in Settings. Parakeet Ultra
-uses the retained Q8_0 GGUF with transcribe.cpp Metal. Whisper Large V3 and
-Qwen3-ASR 1.7B use MLX. Qwen additionally loads its forced aligner. Ultra does not
-support glossary hints in this runtime; Whisper and Qwen do. Qwen is Experimental.
+and Cohere Transcribe 2 use Q8_0 GGUF weights with transcribe.cpp Metal.
+Whisper Large V3 and Qwen3-ASR 1.7B use MLX and support glossary hints.
+Qwen additionally loads its forced aligner.
 
 Enable capture languages in Settings. Whisper supports every offered language.
 Ultra excludes Indonesian, Turkish, and Vietnamese. Qwen is limited to English,
@@ -110,6 +116,5 @@ The probe and integration tests read the app's saved speech folder. Set
 the probe also accepts `--speech-folder PATH`.
 
 To retain its output, set `VG_SPEECH_REPORT_DIRECTORY` to a new existing directory.
-Reports refuse to overwrite existing files. Use the speech probe with
-`--model parakeet-ultra`, `--model whisper-large-v3`, or
-`--model qwen3-asr-1.7b` to save paced game-dialogue reports.
+Reports refuse to overwrite existing files. Choose a model with `--model`.
+For example, use `--model cohere-transcribe-2.0` for Cohere Transcribe 2.

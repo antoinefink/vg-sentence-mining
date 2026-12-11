@@ -1,4 +1,3 @@
-import AppKit
 import MiningCore
 import SwiftUI
 
@@ -26,17 +25,14 @@ struct AnkiSettingsSection: View {
 
     var body: some View {
         Group {
-            if let catalog = model.ankiCatalog {
+            Section("Connection") { connectionControls }
+            if let catalog = model.ankiCatalog, let profile = catalog.profileName {
                 Section {
-                    LabeledContent("Profile", value: catalog.profileName)
+                    LabeledContent("Profile", value: profile)
                     selectionRow("Configure for", value: language.name, selection: $language,
                                  options: model.enabledLanguages, titleFor: { $0.name })
                     fieldPicker("Deck", selection: target.deckName, options: catalog.decks, placeholder: "Choose a deck…")
                     fieldPicker("Note type", selection: target.noteTypeName, options: catalog.noteTypes, placeholder: "Choose a note type…")
-                    HStack {
-                        Button("Refresh decks and note types", systemImage: "arrow.clockwise", action: model.refreshAnki)
-                        if model.refreshingAnki { ProgressView().controlSize(.small) }
-                    }
                 } header: {
                     Text("Export destination")
                 } footer: {
@@ -50,11 +46,11 @@ struct AnkiSettingsSection: View {
                     mappingSection(fields: fields)
                         .disabled(model.refreshingAnki)
                 }
-                if let error = model.ankiError {
-                    Section { Text(error).font(.callout).foregroundStyle(.red) }
+                Section {
+                    Button("Save export settings", action: model.saveAnkiSettings)
+                        .disabled(model.refreshingAnki || !model.loadingAnkiFields.isEmpty)
+                    if let status = model.settingsStatus { Text(status).foregroundStyle(.secondary) }
                 }
-            } else {
-                Section("Connection") { connectionControls }
             }
         }
         .task { language = model.language; model.refreshAnki() }
@@ -63,49 +59,34 @@ struct AnkiSettingsSection: View {
         }
     }
 
-    private var connectionControls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Connect to Anki", systemImage: "rectangle.stack.badge.plus")
-                .font(.headline)
-            Text("Open Anki with AnkiConnect enabled, then connect to choose your decks and note types.")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack(spacing: 10) {
-                Button("Connect to Anki", action: model.refreshAnki)
-                    .buttonStyle(.borderedProminent).disabled(model.refreshingAnki)
-                if model.refreshingAnki { ProgressView().controlSize(.small) }
+    @ViewBuilder private var connectionControls: some View {
+        LabeledContent("Card app") {
+            if model.refreshingAnki {
+                ProgressView().controlSize(.small).accessibilityLabel("Connecting")
+            } else {
+                Text(model.ankiCatalog?.appName ?? "Disconnected")
+                    .foregroundStyle(.secondary)
             }
-            if model.ankiError != nil {
-                Text("Anki is not available yet. Keep Anki open and check that AnkiConnect is installed.")
-                    .font(.caption).foregroundStyle(.secondary).help(model.ankiError ?? "")
-            }
-            Text("Connecting only reads your settings. Cards are created when you choose Send to Anki.")
-                .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(.vertical, 8)
+        if model.ankiCatalog?.isMeguri == true {
+            Text("Cards use the deck and note type selected in Meguri → Settings → Integrations. Meguri maps card text, audio, and screenshots to that note type.")
+                .foregroundStyle(.secondary)
+        } else if model.ankiCatalog == nil && model.ankiError == nil {
+            Text("In Meguri, turn on AnkiConnect in Settings → Integrations. In Anki, enable the AnkiConnect add-on.")
+                .foregroundStyle(.secondary)
+        }
+        if let error = model.ankiError {
+            Label(error, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        Button(model.ankiCatalog == nil ? "Connect" : "Refresh connection", action: model.refreshAnki)
+            .disabled(model.refreshingAnki)
     }
 
     private func mappingSection(fields: [String]) -> some View {
         Section {
-            Button {
-                showingMapping.toggle()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: showingMapping ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        .frame(width: 14)
-                    Text("Field mapping").font(.headline)
-                    Spacer()
-                    Text(showingMapping ? "Hide" : "Show").foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(showingMapping ? "Expanded" : "Collapsed")
-            .accessibilityHint("Show or hide Anki field choices")
-
-            if showingMapping {
+            DisclosureGroup("Field mapping", isExpanded: $showingMapping) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Choose the Anki field for each item. Choose “Do not export” to leave out an optional item.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -145,16 +126,12 @@ struct AnkiSettingsSection: View {
     }
 
     private func selectionRow<Value: Hashable>(_ title: String, value: String, selection: Binding<Value>, options: [Value], titleFor: @escaping (Value) -> String) -> some View {
-        LabeledContent(title) {
-            AnkiChoiceControl(title: title, choices: options.map(titleFor), selectedIndex: Binding(
-                get: { options.firstIndex(of: selection.wrappedValue) ?? 0 },
-                set: { if options.indices.contains($0) { selection.wrappedValue = options[$0] } }
-            ))
-            .frame(width: 250, height: 32)
-            .background(.background, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.15)))
-            .help(value)
+        Picker(title, selection: selection) {
+            ForEach(options, id: \.self) { item in
+                Text(titleFor(item)).tag(item)
+            }
         }
+        .help(value)
     }
 
     private func fieldBinding(_ role: AnkiFieldRole) -> Binding<String> {
@@ -164,42 +141,5 @@ struct AnkiSettingsSection: View {
             else { configuration.mapping[role] = value }
             target.wrappedValue = configuration
         })
-    }
-}
-
-// Padding a SwiftUI Picker leaves blank space unclickable; the native popup uses its full frame.
-private struct AnkiChoiceControl: NSViewRepresentable {
-    let title: String
-    let choices: [String]
-    @Binding var selectedIndex: Int
-
-    func makeNSView(context: Context) -> NSPopUpButton {
-        let button = NSPopUpButton(frame: .zero, pullsDown: false)
-        button.controlSize = .large
-        button.font = .systemFont(ofSize: NSFont.systemFontSize)
-        button.target = context.coordinator
-        button.action = #selector(Coordinator.select(_:))
-        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        return button
-    }
-
-    func updateNSView(_ button: NSPopUpButton, context: Context) {
-        context.coordinator.control = self
-        if button.itemTitles != choices {
-            button.removeAllItems()
-            button.addItems(withTitles: choices)
-        }
-        button.selectItem(at: selectedIndex)
-        button.isEnabled = context.environment.isEnabled
-        button.setAccessibilityLabel(title)
-        button.setAccessibilityValue(button.titleOfSelectedItem)
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    final class Coordinator: NSObject {
-        var control: AnkiChoiceControl
-        init(_ control: AnkiChoiceControl) { self.control = control }
-        @objc func select(_ sender: NSPopUpButton) { control.selectedIndex = sender.indexOfSelectedItem }
     }
 }

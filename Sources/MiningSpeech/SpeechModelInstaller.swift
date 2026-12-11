@@ -70,7 +70,12 @@ public final class SpeechModelInstaller: Sendable {
             }
             defer { flock(lock, LOCK_UN) }
             let space = try runtime.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
-            let needed: Int64 = model == .qwen3ASR ? 12_000_000_000 : model == .whisperLargeV3 ? 7_000_000_000 : 3_000_000_000
+            let needed: Int64 = switch model {
+            case .qwen3ASR: 12_000_000_000
+            case .whisperLargeV3: 7_000_000_000
+            case .parakeetUltra: 3_000_000_000
+            case .cohereTranscribe2: 500_000_000
+            }
             if let space, space < needed {
                 throw MiningError.message("Free at least \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) on this disk, or choose another speech folder.")
             }
@@ -101,7 +106,7 @@ public final class SpeechModelInstaller: Sendable {
             try await runner.run(uv, ["--no-config", "pip", "install", "--python", python.path,
                                       "--only-binary", ":all:", "--require-hashes", "--index-url", "https://pypi.org/simple",
                                       "--requirements", requirements.path], environment: environment, log: log)
-            progress(.init(message: "Connecting to the model download…"))
+            progress(.init(message: model == .cohereTranscribe2 ? "Checking for the Cohere model…" : "Connecting to the model download…"))
             try await runner.run(python, ["-u", script.path, "--destination", directories.directory.path, "--model", model.rawValue],
                                  environment: environment, log: log, progress: progress)
             try Task.checkCancellation()

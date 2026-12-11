@@ -64,18 +64,21 @@ import Testing
 }
 
 @Test func modelInstallationIntegration() async throws {
-    guard ProcessInfo.processInfo.environment["VG_INSTALL_INTEGRATION"] == "1" else { return }
+    let environment = ProcessInfo.processInfo.environment
+    guard environment["VG_INSTALL_INTEGRATION"] == "1" else { return }
+    let modelName = environment["VG_INSTALL_MODEL"] ?? TranscriptionModel.parakeetUltra.rawValue
+    let model = try #require(TranscriptionModel(rawValue: modelName))
     let directories = SpeechDirectories.load(
         defaults: UserDefaults(suiteName: "io.antoine.vg-sentence-mining") ?? .standard,
-        environment: ProcessInfo.processInfo.environment)
-    let otherModels = Set(TranscriptionModel.allCases.filter { $0 != .parakeetUltra && SpeechInstallation.isInstalled($0, in: directories) })
-    try await SpeechModelInstaller().install(.parakeetUltra, in: directories) { progress in
+        environment: environment)
+    let otherModels = Set(TranscriptionModel.allCases.filter { $0 != model && SpeechInstallation.isInstalled($0, in: directories) })
+    try await SpeechModelInstaller().install(model, in: directories) { progress in
         print(progress.message)
     }
-    #expect(SpeechInstallation.isInstalled(.parakeetUltra, in: directories))
-    #expect(Set(TranscriptionModel.allCases.filter { $0 != .parakeetUltra && SpeechInstallation.isInstalled($0, in: directories) }) == otherModels)
+    #expect(SpeechInstallation.isInstalled(model, in: directories))
+    #expect(Set(TranscriptionModel.allCases.filter { $0 != model && SpeechInstallation.isInstalled($0, in: directories) }) == otherModels)
     let engine = LocalSpeechEngine()
-    try await engine.prepare(modelDirectory: directories.modelsDirectory, model: .parakeetUltra)
+    try await engine.prepare(modelDirectory: directories.modelsDirectory, model: model)
     let silent = try await engine.transcribe(Array(repeating: 0, count: 16000), language: .german)
     #expect(silent.isEmpty)
     await engine.unload()

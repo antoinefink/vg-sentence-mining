@@ -91,7 +91,6 @@ import ScreenCaptureKit
     @Published private(set) var ankiFields: [String: [String]] = [:]
     @Published private(set) var refreshingAnki = false
     @Published private(set) var loadingAnkiFields: Set<GameLanguage> = []
-    @Published private(set) var ankiStatus: String?
     @Published private(set) var ankiError: String?
     @Published private(set) var settingsStatus: String?
     @Published var codexPath = UserDefaults.standard.string(forKey: "codexPath") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".bun/bin/codex").path
@@ -150,15 +149,16 @@ import ScreenCaptureKit
     var learningWord: String? { LearningTarget.resolve(selectedText: selectedWord, dictionaryForm: dictionaryForm) }
     var hasCurrentWordAudio: Bool { wordAudio != nil && learningWord != nil && wordAudioTarget == learningWord }
     var ankiTargetForSelection: AnkiNoteConfiguration? {
-        guard let selected, let catalog = ankiCatalog,
-              let target = ankiPreferences.configuration(profile: catalog.profileName, language: selected.language),
+        guard let selected, let catalog = ankiCatalog, let profile = catalog.profileName,
+              let target = ankiPreferences.configuration(profile: profile, language: selected.language),
               let fields = ankiFields[target.noteTypeName], catalog.decks.contains(target.deckName),
               (try? target.validate(fields: fields)) != nil else { return nil }
         return target
     }
     var canSend: Bool {
-        selected.map { $0.expiresAt > now } == true && ankiTargetForSelection != nil && chosenFrame != nil && hasCurrentWordAudio && !definition.isEmpty && !sentenceTranslation.isEmpty && !translating && !sending && exportStatus == nil
+        selected.map { $0.expiresAt > now } == true && hasExportDestination && chosenFrame != nil && hasCurrentWordAudio && !definition.isEmpty && !sentenceTranslation.isEmpty && !translating && !sending && exportStatus == nil
     }
+    var hasExportDestination: Bool { ankiCatalog?.isMeguri == true || ankiTargetForSelection != nil }
     var expiresIn: String {
         let seconds = max(0, Int(selected?.expiresAt.timeIntervalSince(now) ?? 0))
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
@@ -469,7 +469,7 @@ import ScreenCaptureKit
 
     private func updateExportStatus() {
         if let selected, let word = learningWord, sentWords[selected.id]?.contains(word) == true {
-            exportStatus = "Already sent to Anki"
+            exportStatus = "Already exported"
         } else { exportStatus = nil }
     }
 
@@ -574,8 +574,9 @@ import ScreenCaptureKit
         testingVoice = false; voiceTestStatus = nil
     }
 
-    func sendToAnki() {
-        guard canSend, let word = learningWord, let selected, let media, let frame = chosenFrame, let wordAudio, let target = ankiTargetForSelection else { return }
+    func exportCard() {
+        guard canSend, let catalog = ankiCatalog, let word = learningWord, let selected, let media, let frame = chosenFrame, let wordAudio else { return }
+        let target = ankiTargetForSelection
         sending = true
         let text = sentence
         let explanation = WordExplanation(dictionaryForm: dictionaryForm, definition: definition, sentenceTranslation: sentenceTranslation)
@@ -585,9 +586,15 @@ import ScreenCaptureKit
                 guard selected.expiresAt > Date() else { throw MiningError.message("This sentence has expired.") }
                 let url = try media.audioClip(start: max(0, selected.start - 0.2), end: selected.end + 0.3)
                 let audio = try Data(contentsOf: url), screenshot = try Data(contentsOf: frame.url)
-                let noteID = try await AnkiClient().send(word: word, sentence: text, explanation: explanation, screenshot: screenshot, sentenceAudio: audio, wordAudio: wordAudio, configuration: target)
+                let client = AnkiClient()
+                let noteID: Int64
+                if catalog.isMeguri {
+                    noteID = try await client.sendToMeguri(word: word, sentence: text, explanation: explanation, screenshot: screenshot, sentenceAudio: audio, wordAudio: wordAudio)
+                } else if let target {
+                    noteID = try await client.send(word: word, sentence: text, explanation: explanation, screenshot: screenshot, sentenceAudio: audio, wordAudio: wordAudio, configuration: target)
+                } else { return }
                 sentWords[selected.id, default: []].insert(word)
-                if self.selected?.id == selected.id, learningWord == word { exportStatus = "Sent to Anki · note \(noteID)" }
+                if self.selected?.id == selected.id, learningWord == word { exportStatus = "Sent to \(catalog.appName) · note \(noteID)" }
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -600,13 +607,18 @@ import ScreenCaptureKit
             do {
                 let client = AnkiClient()
                 let catalog = try await client.catalog()
-                var targets = ankiCatalog?.profileName == catalog.profileName ? ankiTargets : [:]
+                ankiFieldRequests.removeAll()
+                loadingAnkiFields.removeAll()
+                guard let profile = catalog.profileName else {
+                    ankiCatalog = catalog
+                    return
+                }
+                var targets = ankiTargets.filter { $0.value.profileName == profile }
                 var fieldsByType: [String: [String]] = [:]
                 let languages = Set(enabledLanguages + rows.map(\.language))
                 for language in GameLanguage.allCases where languages.contains(language) {
-                    let stored = ankiPreferences.configuration(profile: catalog.profileName, language: language)
-                    let draft = ankiCatalog?.profileName == catalog.profileName ? ankiTargets[language] : nil
-                    var target = draft ?? stored ?? .suggested(profile: catalog.profileName, language: language, decks: catalog.decks, noteTypes: catalog.noteTypes)
+                    let stored = ankiPreferences.configuration(profile: profile, language: language)
+                    var target = targets[language] ?? stored ?? .suggested(profile: profile, language: language, decks: catalog.decks, noteTypes: catalog.noteTypes)
                     if !target.noteTypeName.isEmpty, catalog.noteTypes.contains(target.noteTypeName) {
                         let fields: [String]
                         if let cached = fieldsByType[target.noteTypeName] { fields = cached }
@@ -615,12 +627,10 @@ import ScreenCaptureKit
                     }
                     targets[language] = target
                 }
-                guard try await client.activeProfile() == catalog.profileName else { throw MiningError.message("Anki changed profiles. Refresh to reconnect.") }
-                ankiFieldRequests.removeAll(); loadingAnkiFields.removeAll()
+                guard try await client.activeProfile() == profile else { throw MiningError.message("Anki changed profiles. Refresh to reconnect.") }
                 ankiCatalog = catalog; ankiTargets = targets; ankiFields = fieldsByType
-                ankiStatus = "Connected to Anki. Save your export choices for this profile."
             } catch {
-                ankiStatus = nil
+                ankiCatalog = nil
                 ankiError = error.localizedDescription
             }
         }
@@ -655,8 +665,7 @@ import ScreenCaptureKit
         ankiTargets[language] = target; settingsStatus = nil
     }
 
-    func saveSettings() {
-        UserDefaults.standard.set(codexPath, forKey: "codexPath")
+    func saveAnkiSettings() {
         do {
             guard !refreshingAnki, loadingAnkiFields.isEmpty else { throw MiningError.message("Wait for Anki discovery to finish before saving.") }
             var preferences = ankiPreferences

@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.openSettings) private var openSettings
     @State private var showingCaptureSetup = false
     @State private var followingLive = true
 
@@ -18,6 +19,30 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .toolbar {
+            if model.recording || !model.rows.isEmpty {
+                ToolbarItem(placement: .principal) {
+                    if model.recording {
+                        Label(model.sourceName, systemImage: "record.circle.fill")
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.red, .primary)
+                            .accessibilityLabel("Capturing \(model.sourceName)")
+                    } else {
+                        Text("Recent Dialogue").font(.headline)
+                    }
+                }
+                ToolbarItemGroup {
+                    if model.transcriptionModel.supportsGlossary { GameGlossaryPicker(model: model) }
+                    if model.recording {
+                        Button("Stop Capture", systemImage: "stop.fill", action: model.stop)
+                            .disabled(model.stopping)
+                    } else {
+                        Button("New Capture…", systemImage: "record.circle", action: openCaptureSetup)
+                            .disabled(model.starting || model.choosingWindow)
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showingCaptureSetup) { CaptureSetupView(model: model) }
         .sheet(isPresented: $model.showingPronunciationSetup) { PronunciationKeyView(model: model) }
         .task {
@@ -31,32 +56,6 @@ struct ContentView: View {
 
     private var transcriptPane: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                if model.recording {
-                    Circle().fill(.red).frame(width: 6, height: 6).accessibilityHidden(true)
-                    Text(model.sourceName).font(.callout)
-                } else {
-                    Text(model.rows.isEmpty ? "Dialogue" : "Recent dialogue").font(.headline)
-                }
-                if model.recording || !model.rows.isEmpty {
-                    Text((model.rows.first?.language ?? model.language).name).font(.callout).foregroundStyle(.secondary)
-                } else {
-                    Picker("Language", selection: Binding(get: { model.language }, set: model.setCaptureLanguage)) {
-                        ForEach(model.enabledLanguages, id: \.self) { Text($0.name).tag($0) }
-                    }.labelsHidden().fixedSize().disabled(!model.canChangeTranscriptionModel)
-                }
-                GameGlossaryPicker(model: model)
-                Spacer()
-                if model.recording {
-                    Button("Stop", action: model.stop).disabled(model.stopping)
-                } else if !model.rows.isEmpty {
-                    Button("New capture…") { showingCaptureSetup = true }
-                }
-            }
-            .buttonStyle(.bordered).controlSize(.small)
-            .padding(.horizontal, 20).padding(.vertical, 10)
-            .background(.bar)
-            Divider()
             Group {
                 if model.rows.isEmpty { welcome }
                 else { transcript }
@@ -85,11 +84,11 @@ struct ContentView: View {
         } description: {
             Text(model.recording
                  ? "Play your game, then return here to choose a word."
-                 : "Turn game dialogue into Anki cards.")
+                 : "Turn game dialogue into cards for Meguri or Anki.")
         } actions: {
             VStack(spacing: 12) {
                 if !model.recording {
-                    Button(model.choosingWindow ? "Choose the game in macOS…" : model.installingModel != nil ? "View installation…" : model.modelsReady ? "Start capture…" : "Set up speech recognition…") { showingCaptureSetup = true }
+                    Button(model.choosingWindow ? "Choose the Game in macOS…" : model.installingModel != nil ? "View Installation…" : model.modelsReady ? "Start Capture…" : "Speech Settings…", action: openCaptureSetup)
                         .buttonStyle(.borderedProminent).controlSize(.regular).disabled(model.choosingWindow || model.starting)
                 }
                 if model.loadingModels {
@@ -103,11 +102,21 @@ struct ContentView: View {
         }
     }
 
+    private func openCaptureSetup() {
+        if model.modelsReady {
+            showingCaptureSetup = true
+        } else {
+            model.settingsPage = .speech
+            openSettings()
+        }
+    }
+
     private var transcript: some View {
         ScrollViewReader { scroll in
             VStack(spacing: 0) {
                 HStack {
-                    Text("Last 30 minutes").foregroundStyle(.secondary)
+                    Text("\((model.rows.first?.language ?? model.language).name) · Last 30 minutes")
+                        .foregroundStyle(.secondary)
                     Spacer()
                     if !followingLive {
                         Button("Jump to latest", systemImage: "arrow.down") {
@@ -155,55 +164,63 @@ private struct CaptureSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openSettings) private var openSettings
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(model.modelsReady ? "Capture dialogue" : "Set up speech recognition").font(.title2).fontWeight(.semibold)
-                    Text(model.modelsReady ? "Choose your game in the macOS window picker." : "Choose a language and install the model that suits you.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }.padding(24)
-            Divider()
-            ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
-                GridRow {
-                    Text("Language").gridColumnAlignment(.trailing)
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Start Capture")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Form {
+                Section {
                     Picker("Language", selection: Binding(get: { model.language }, set: model.setCaptureLanguage)) {
                         ForEach(model.enabledLanguages, id: \.self) { Text($0.name).tag($0) }
-                    }.labelsHidden().fixedSize().disabled(!model.canChangeTranscriptionModel)
-                }
-                GridRow {
-                    Text("Game glossary")
-                    GameGlossaryPicker(model: model)
+                    }
+                    .disabled(!model.canChangeTranscriptionModel)
+                    if model.transcriptionModel.supportsGlossary {
+                        LabeledContent("Game glossary") { GameGlossaryPicker(model: model) }
+                    }
+                    LabeledContent("Transcription") {
+                        if model.loadingModels {
+                            ProgressView().controlSize(.small).accessibilityLabel("Loading speech model")
+                        } else {
+                            Text(model.transcriptionModel.name).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Enable more languages…") { model.settingsPage = .languages; dismiss(); openSettings() }
-                .buttonStyle(.link)
-            if let status = model.languageStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
-            if !model.rows.isEmpty { Text("A new capture replaces the current 30-minute buffer.").font(.caption).foregroundStyle(.secondary) }
-            if !model.modelsReady {
-                SpeechModelLibrary(model: model)
-            } else {
-                Label("\(model.transcriptionModel.name) is ready", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green).font(.callout)
-                Button("Manage speech models…") { model.settingsPage = .speech; dismiss(); openSettings() }.buttonStyle(.link)
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .scrollDisabled(true)
+            .frame(height: model.transcriptionModel.supportsGlossary ? 145 : 108)
+            if let status = model.languageStatus {
+                Text(status).font(.callout).foregroundStyle(.secondary)
             }
-            }.padding(24)
-            }.frame(maxHeight: model.modelsReady ? 240 : 520)
-            Divider()
+            if !model.rows.isEmpty {
+                Text("Starting a new capture replaces the current 30-minute buffer.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             HStack {
-                Text("Audio stays on your Mac").font(.caption).foregroundStyle(.secondary)
+                if model.modelsReady {
+                    Button("Language Settings…") { showSettings(.languages) }
+                        .buttonStyle(.link)
+                } else if !model.loadingModels {
+                    Button("Speech Settings…") { showSettings(.speech) }
+                        .buttonStyle(.link)
+                }
                 Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Choose game window…") { dismiss(); model.chooseWindow() }
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Choose Game Window…") { dismiss(); model.chooseWindow() }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.modelsReady || model.starting || model.choosingWindow)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+            }
         }
-        .frame(width: 600)
+        .padding(20)
+        .frame(width: 480)
+    }
+
+    private func showSettings(_ page: SettingsPage) {
+        model.settingsPage = page
+        dismiss()
+        openSettings()
     }
 }
 
@@ -236,7 +253,7 @@ private struct WordInspector: View {
                                 Text("Preparing word pronunciation…").font(.callout).foregroundStyle(.secondary)
                             } else if model.hasCurrentWordAudio {
                                 Button(action: model.playWordAudio) { Label("Play word", systemImage: "speaker.wave.2") }
-                                Text("Anki front").font(.caption).foregroundStyle(.secondary)
+                                Text("Card term").font(.caption).foregroundStyle(.secondary)
                             } else {
                                 Button(model.hasReplicateToken ? "Generate word audio" : "Set up word audio…", action: model.generatePronunciation)
                                     .disabled(model.learningWord == nil || model.translating)
@@ -259,7 +276,7 @@ private struct WordInspector: View {
                             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Preparing English…").font(.callout).foregroundStyle(.secondary) }
                         }
                         field("Dictionary form", text: $model.dictionaryForm)
-                        Text("Single words use this form on the Anki card and in word audio. Selected phrases stay unchanged.")
+                        Text("Cards and word audio use the dictionary form for single words and the original wording for phrases.")
                             .font(.caption).foregroundStyle(.secondary)
                         field("Meaning in this sentence", text: $model.definition)
                         Divider()
@@ -277,10 +294,11 @@ private struct WordInspector: View {
                 HStack {
                     if let message = model.exportStatus { Label(message, systemImage: "checkmark.circle").font(.caption) }
                     else if let target = model.ankiTargetForSelection { Text(target.deckName).font(.caption).foregroundStyle(.secondary).lineLimit(1).help("\(target.profileName) · \(target.noteTypeName)") }
-                    if model.ankiTargetForSelection == nil { Button("Configure Anki…") { model.settingsPage = .anki; openSettings() }.buttonStyle(.borderless) }
+                    if !model.hasExportDestination { Button("Card Export Settings…") { model.settingsPage = .anki; openSettings() }.buttonStyle(.borderless) }
                     Spacer()
                     if model.sending { ProgressView().controlSize(.small) }
-                    Button("Send to Anki", action: model.sendToAnki).buttonStyle(.borderedProminent).disabled(!model.canSend)
+                    Button(model.ankiCatalog.map { "Send to \($0.appName)" } ?? "Export Card", action: model.exportCard)
+                        .buttonStyle(.borderedProminent).disabled(!model.canSend)
                 }.padding(16).frame(maxWidth: .infinity).background(.bar)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

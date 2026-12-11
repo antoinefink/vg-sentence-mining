@@ -57,7 +57,7 @@ import MiningSpeech
         if let modelFlag {
             guard CommandLine.arguments.indices.contains(modelFlag + 1),
                   let choice = TranscriptionModel(rawValue: CommandLine.arguments[modelFlag + 1]) else {
-                throw MiningError.message("--model must be parakeet-ultra, whisper-large-v3 or qwen3-asr-1.7b.")
+                throw MiningError.message("Choose --model from \(TranscriptionModel.allCases.map(\.rawValue).joined(separator: ", ")).")
             }
             model = choice
         } else { model = .parakeetUltra }

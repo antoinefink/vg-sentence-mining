@@ -14,22 +14,22 @@ audio and screenshots are not included in this repository.
 
 ## Use
 
-1. Choose **Set up speech recognition**, then **Install** beside a model. Parakeet Ultra is recommended for German and Spanish. The app loads it when installation finishes.
-2. Enable the languages you want in **Settings → Languages**. Choose one and an optional game glossary in the header. Choose **Start capture**, then choose the game window in the macOS sharing picker.
+1. Open **Speech Settings…**, then choose **Install** beside a model. Parakeet Ultra is recommended for German and Spanish. The app loads the model when installation finishes.
+2. Enable the languages you want in **Settings → Languages**. Choose **Start Capture…**, select your language and an optional game glossary, then choose the game window in the macOS sharing picker.
 3. Play your game. Return to the app and click a word in the recent dialogue.
 4. Review the screenshot, English definition and translation. Play the generated word pronunciation and the original sentence audio. Sentence clip padding is automatic.
-5. Choose **Send to Anki**. Keep Anki open with AnkiConnect enabled.
+5. In **Settings → Card Export**, connect to Meguri or Anki. Choose **Send to Meguri** or **Send to Anki** on the card preview.
 
 The preview opens beside the transcript. Close it to give the transcript the full window. Capture continues when you switch back to the game.
 
 ## Local setup
 
-- Open **Settings → Speech** to install or switch models: **Parakeet Ultra**, **Whisper Large V3**, or **Qwen3-ASR 1.7B (Experimental)**. Each model has its own runtime environment. Qwen also installs its required word aligner. Only the selected model loads. Stop capture before switching.
+- Open **Settings → Speech** to install or switch between **Parakeet Ultra**, **Cohere Transcribe 2**, **Whisper Large V3**, and **Qwen3-ASR 1.7B (Experimental)**. Each model has its own runtime environment. Cohere reuses Handy’s verified Q8 model when it finds it in the local Hugging Face cache. Qwen also installs its word aligner. Stop capture before switching.
 - Installation shows download progress, supports cancellation, and offers retry after failure. Verified downloads are kept for retries. Keep the app open until installation finishes. Initial model loading downloads shared speech detection and speaker files.
 - The **Speech folder** contains `Models` and `SpeechRuntime`. **Change…** chooses another location; **Use default** restores the standard path. Changing the setting does not move existing files. Move the whole folder yourself when changing disks, then select it. Choices save automatically. Existing manually prepared speech folders remain supported. See [runtime setup](tools/SpeechRuntime/README.md). FluidAudio speaker labels can be imperfect over music, sound effects and overlapping voices.
-- Settings uses the native macOS toolbar for **Speech**, **Languages**, **Anki**, and **Assistance** panes. The window title follows the selected pane. Open it with **Command–Comma**. Language assistance and pronunciation settings are under **Assistance**.
+- Open Settings with **Command–Comma**. The panes are **Speech**, **Languages**, **Card Export**, and **Assistance**.
 - English assistance runs the installed Codex CLI using its existing login. Configure the executable in Settings if needed. The launch environment includes `~/.asdf/shims` so a Node-based CLI can find its runtime when the app opens from Finder. Codex sends the selected text to OpenAI; speech recognition runs on the Mac.
-- AnkiConnect must listen on `127.0.0.1:8765`. In Settings, refresh the available decks and note types, choose a destination for each language, review the field mapping, then choose **Save**. Choices are stored separately for each Anki profile and language. Settings can be resized.
+- Keep your card app open with AnkiConnect listening on `127.0.0.1:8765`. In **Meguri → Settings → Integrations**, enable AnkiConnect and choose the mining deck and note type. Meguri maps card content to the fields of that note type. With Anki, enable its AnkiConnect add-on and save your deck, note type, and field choices for each profile and language in **Card Export**.
 - Word pronunciation offers [MiniMax Speech 2.8 HD](https://replicate.com/minimax/speech-2.8-hd), [ElevenLabs v3](https://replicate.com/elevenlabs/v3), [Inworld Realtime TTS 2](https://replicate.com/inworld/realtime-tts-2) and [Google Gemini 3.1 Flash TTS](https://replicate.com/google/gemini-3.1-flash-tts) through Replicate. All four support German and Spanish, with an explicit language setting for single words. Enter your Replicate API key in the app's secure setup sheet or Settings. It is stored in macOS Keychain on this device, never in preferences or a project file.
 - macOS controls capture permission and window selection. Choose the source again after restarting the app.
 
@@ -41,16 +41,14 @@ phrase. Bulleted and numbered lists, commas, semicolons and tab-separated lists
 also work. Duplicate terms are ignored. Your pasted text and title save
 automatically.
 
-Each preset has one list shared by German and Spanish. Choose its name beside
-the language in the main header, in the capture setup, or with **Use this
+Each preset has one list shared by all capture languages. Choose its name in
+the toolbar, in the capture sheet, or with **Use this
 glossary** in Settings. **No glossary** clears the recognition hint. Selecting,
 editing or deleting a glossary affects new recognition windows; existing
 dialogue stays as captured. Deleting the current preset selects **No glossary**.
 
-Glossary terms stay local. Whisper and Qwen accept the list as recognition hints;
-Parakeet Ultra does not support them in this runtime. The header shows
-**Glossary unavailable** with Ultra, and saved presets remain available when you
-switch models. Hints guide recognition, but names can still need correction.
+Glossary terms stay local. Use Whisper or Qwen for glossary hints. Saved presets
+remain available when you switch models. Hints guide recognition, but names can still need correction.
 Use about 5–10 unusual names or places; requests use up to 32 entries and 512
 characters from the start of the list.
 
@@ -68,7 +66,7 @@ format changes in the `Capture` category of macOS Console.
 Qwen's aligned words retain transcript punctuation; malformed timestamps are
 repaired approximately within the audio window.
 
-A small Silero speech detector runs on the CPU before recognition for all three
+A small Silero speech detector runs on the CPU before recognition for all four
 models. It skips windows with no detected speech, trims background-only edges,
 and rejects words outside padded speech regions. Original audio timestamps are
 preserved. The detector model lives in `SpeechDetection` inside your chosen models folder. Conservative
@@ -100,7 +98,9 @@ space-separated text; languages requiring different word segmentation are not
 offered yet. Definitions and sentence translations remain in English.
 
 Whisper supports the full list. Parakeet Ultra supports all except Indonesian,
-Turkish, and Vietnamese. Qwen is available for English, French, German, Italian,
+Turkish, and Vietnamese. Cohere Transcribe 2 supports Dutch, English, French,
+German, Greek, Italian, Polish, Portuguese, Spanish, and Vietnamese in this app.
+Qwen is available for English, French, German, Italian,
 Portuguese, Russian, and Spanish: its word aligner has narrower coverage than its
 recognizer. Changing the capture language switches to a compatible model if
 needed and shows a notice. The existing multilingual weights are reused.
@@ -113,6 +113,7 @@ use its multilingual default voice with an explicit language hint. Gemini uses
 an explicit locale, including European Portuguese and Spanish from Spain.
 
 Coverage is based on the [Parakeet Ultra model card](https://huggingface.co/handy-computer/parakeet-ultra-gguf),
+[Cohere Transcribe documentation](https://docs.cohere.com/v2/docs/transcribe),
 [Whisper tokenizer](https://github.com/openai/whisper/blob/main/whisper/tokenizer.py),
 [Qwen aligner model card](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B),
 and the Replicate schemas for [MiniMax](https://replicate.com/minimax/speech-2.8-hd/api/schema),
@@ -129,9 +130,7 @@ with their definite article where the language uses articles; adjectives use the
 sentence and its game recording keep the original wording. Selected phrases
 stay as selected. Review or edit **Dictionary form** before export; changing it
 cancels stale word audio and regenerates pronunciation for the new target.
-Existing Anki cards are unchanged.
-
-New Anki exports automatically match word and sentence audio to a similar
+New exports automatically match word and sentence audio to a similar
 average volume. Normalization ignores silence, limits amplification to 20 dB,
 and leaves peak headroom to avoid clipping. Near-silence stays quiet. A clip
 with a sharp peak can remain quieter to preserve the original waveform.
@@ -139,7 +138,9 @@ Both clips are saved as 16-bit WAV files at their original sample rates;
 word audio can use more storage than the downloaded MP3. Existing cards are
 unchanged. Preview playback uses the original audio.
 
-The app uses your selected note type without changing its templates. Each enabled language has its own destination per Anki profile. Suggestions prefer an existing **Language::Mining** deck and **Migaku Language Custom** note type, then fall back to **Default** and **Basic** when available. The app sets Migaku's layout switches automatically: the front shows the target word and generated pronunciation; the back shows the sentence, translation, definition, screenshot and original recording.
+Meguri uses the destination set in its Integrations settings and maps the term, definition, sentence, translation, and embedded media. A mining note type with dedicated fields lets Meguri preserve each item separately.
+
+In Anki, each enabled language has its own destination per profile. Suggestions prefer an existing **Language::Mining** deck and **Migaku Language Custom** note type, then fall back to **Default** and **Basic** when available. The app sets Migaku's layout switches automatically.
 
 Expand **Field mapping** to change where each item goes. Dictionary form and definition may share **Definitions**. Both generated word audio and recorded sentence audio are required; other items can be omitted. **Basic** is also supported, with word audio on **Front** and the remaining content on **Back**. Refreshing and saving Settings do not modify Anki. Only **Send to Anki** creates a note. Export checks that the active profile still matches the saved destination.
 
@@ -166,7 +167,7 @@ it uses the installed CLI login and sends the test sentence to OpenAI.
 
 Dialogue and screenshots expire from the rolling 30-minute buffer, including selected drafts. Original audio is stored in one-second temporary chunks and removed as each chunk fully expires. Audio previews also expire. Normal app termination clears temporary captures; the next launch clears captures left by an interrupted run.
 
-Exported image and audio files belong to Anki and survive the capture buffer. The app does not save a separate session archive.
+Exported image and audio files live in the receiving collection and survive the capture buffer. The app does not save a separate session archive.
 
 Generated pronunciation is held in memory for the selected draft and cleared when you dismiss, replace or expire that selection. Changing a selection cancels its pending request. The app uses a provider-side deadline and cancels pending predictions when possible.
 
@@ -199,7 +200,7 @@ external drive containing your speech folder connected while recognizing speech.
 
 The regression suite covers recovery beyond two seconds, consecutive gaps, overlapping packets, the ten-second recovery bound, original clips and screenshots after a gap, contiguous recognition under backlog, final audio tails, bounded overload, overlapping recognition windows, real repeated words, short words with overlapping timings, speaker boundaries, HTML escaping, original audio extraction and physical media expiry.
 
-Core tests cover glossary paste formats, Unicode, persistence, selection and deletion, speech-folder persistence, separate temporary-media directories for app bundles, safe cleanup of pre-upgrade captures, Replicate requests, trusted output URLs, provider error redaction, Basic and Migaku export payloads, read-only Anki discovery, profile isolation, saved mappings and a disposable Keychain round trip. The optional speech integration test switches through all three models using synthetic German and Spanish fixtures. It verifies word timings, all five glossary names for the two supporting models, cleared hints, and digital silence. Run it with `VG_SPEECH_INTEGRATION=1 xcrun swift test -c release`; it uses the saved speech folder, or `VG_SPEECH_DIRECTORY`, and requires the downloaded local models.
+Core tests include read-only discovery, Anki profile isolation and field mapping, and Meguri exports with embedded audio and screenshots. The optional speech integration test switches through all four models using synthetic German and Spanish fixtures. It verifies word timings, glossary names for the two supporting models, cleared hints, and digital silence. Run it with `VG_SPEECH_INTEGRATION=1 xcrun swift test -c release`. It uses the saved speech folder, or `VG_SPEECH_DIRECTORY`, and requires the local models.
 
 The optional capture-recovery integration check replays a 2.25-second missing
 interval through Whisper, then verifies later German word timestamps, original

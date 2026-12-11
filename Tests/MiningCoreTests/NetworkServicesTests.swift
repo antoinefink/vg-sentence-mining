@@ -288,6 +288,97 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
         #expect(profileReads.withLock { $0 } == 2)
     }
 
+    @Test(arguments: [true, false])
+    func detectsMeguriWhenTheProfileActionIsUnsupported(collectionOpen: Bool) async throws {
+        let paths = Mutex<[String]>([])
+        let network = session { request in
+            let url = try #require(request.url)
+            paths.withLock { $0.append(url.path) }
+            let body: [String: Any]
+            switch url.path {
+            case "", "/":
+                let payload = try #require(JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+                #expect(payload["action"] as? String == "getActiveProfile")
+                body = ["result": NSNull(), "error": "unsupported action"]
+            case "/anki-hello": body = ["status": "connect", "port": 8765]
+            case "/srs-check": body = ["ok": collectionOpen, "version": "4"]
+            default: throw MiningError.message("Discovery attempted an unexpected request")
+            }
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, try JSONSerialization.data(withJSONObject: body))
+        }
+        let client = AnkiClient(session: network)
+        if collectionOpen {
+            let catalog = try await client.catalog()
+            #expect(catalog.isMeguri)
+            #expect(catalog.appName == "Meguri")
+        } else {
+            let error = await #expect(throws: MiningError.self) {
+                try await client.catalog()
+            }
+            #expect(error?.localizedDescription == "Meguri’s collection is unavailable. Open a collection and reconnect.")
+        }
+        let visited = paths.withLock { $0 }
+        #expect(visited.count == 3)
+        #expect(Array(visited.dropFirst()) == ["/anki-hello", "/srs-check"])
+    }
+
+    @Test(arguments: [true, false])
+    func meguriExportsTextAndEmbeddedMediaAndSurfacesRejections(receivesCard: Bool) async throws {
+        let requests = Mutex<[URLRequest]>([])
+        let wordAudio = try AudioFixture.wave(amplitude: 0.02)
+        let sentenceAudio = try AudioFixture.wave(amplitude: 0.6)
+        let screenshot = Data([0xff, 0xd8, 0xff, 0xd9])
+        let network = session { request in
+            requests.withLock { $0.append(request) }
+            let url = try #require(request.url)
+            let body: [String: Any]
+            let status: Int
+            switch url.path {
+            case "/anki-hello":
+                body = ["status": "connect", "port": 8765]
+                status = 200
+            case "/receive":
+                body = receivesCard ? ["success": true, "created": true, "id": 987] :
+                    ["success": false, "error": "Choose a destination in Meguri."]
+                status = receivesCard ? 200 : 400
+            default: throw MiningError.message("Meguri export attempted an unexpected request")
+            }
+            return (HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, try JSONSerialization.data(withJSONObject: body))
+        }
+        let client = AnkiClient(session: network)
+        let explanation = WordExplanation(dictionaryForm: "Wort", definition: "word", sentenceTranslation: "A sentence.")
+        if receivesCard {
+            let id = try await client.sendToMeguri(word: "<Wort>", sentence: "Ein <Satz>.", explanation: explanation,
+                                                   screenshot: screenshot, sentenceAudio: sentenceAudio, wordAudio: wordAudio)
+            #expect(id == 987)
+        } else {
+            let error = await #expect(throws: MiningError.self) {
+                try await client.sendToMeguri(word: "<Wort>", sentence: "Ein <Satz>.", explanation: explanation,
+                                              screenshot: screenshot, sentenceAudio: sentenceAudio, wordAudio: wordAudio)
+            }
+            #expect(error?.localizedDescription == "Choose a destination in Meguri.")
+        }
+        let sent = requests.withLock { $0 }
+        #expect(sent.map(\.httpMethod) == ["GET", "POST"])
+        let request = try #require(sent.last)
+        let body = try #require(JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+        #expect(body["targetWord"] as? String == "&lt;Wort&gt;")
+        #expect(body["sentence"] as? String == "Ein &lt;Satz&gt;.")
+        #expect(body["translation"] as? String == "A sentence.")
+        #expect(body["definitions"] as? String == "word")
+        let attachments = [
+            ("wordAudio", "input", "audio/wav", try AudioNormalizer.normalizedWAV(wordAudio)),
+            ("sentenceAudio", "input", "audio/wav", try AudioNormalizer.normalizedWAV(sentenceAudio)),
+            ("images", "src", "image/jpeg", screenshot),
+        ]
+        for (field, key, mime, bytes) in attachments {
+            let entries = try #require(body[field] as? [[String: String]])
+            #expect(entries.count == 1)
+            #expect(entries.first?[key] == "data:\(mime);base64,\(bytes.base64EncodedString())")
+            #expect(entries.first?["id"]?.count == 64)
+        }
+    }
+
     @Test func mapsMigakuFieldsAndAudioVocabularyModeWithoutChangingTemplates() async throws {
         let captured = Mutex<[URLRequest]>([])
         let names = ["Sentence", "Translation", "Target Word", "Definitions", "Screenshot", "Sentence Audio", "Word Audio", "Is Vocabulary Card", "Is Audio Card"]

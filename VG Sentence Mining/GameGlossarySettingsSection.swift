@@ -23,8 +23,8 @@ struct GameGlossaryPicker: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 180, alignment: .leading)
         .accessibilityLabel("Game glossary")
-        .accessibilityValue(model.transcriptionModel.supportsGlossary ? (model.glossaryPreferences.selected?.displayTitle ?? "No glossary") : "Not used by Parakeet Ultra")
-        .help(model.transcriptionModel.supportsGlossary ? "Choose a glossary for new dialogue" : "Parakeet Ultra does not use glossary hints. Select Whisper or Qwen in Settings to use this glossary.")
+        .accessibilityValue(model.glossaryPreferences.selected?.displayTitle ?? "No glossary")
+        .help("Choose a glossary for new dialogue")
     }
 }
 
@@ -35,7 +35,7 @@ struct GameGlossarySettingsSection: View {
     var body: some View {
         Section("Game glossaries") {
             if !model.transcriptionModel.supportsGlossary {
-                Text("Parakeet Ultra does not use glossary hints. Your presets stay saved for Whisper and Qwen.")
+                Text("Choose Whisper or Qwen in Speech settings to use glossary hints.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if model.glossaryPreferences.presets.isEmpty {

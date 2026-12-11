@@ -8,7 +8,7 @@ public struct Screenshot: Identifiable {
     public let url: URL
 }
 
-/// Owns only this app's temporary captures. Exported media belongs to Anki.
+/// Owns only this app's temporary captures. Exported media belongs to the receiving collection.
 @MainActor public final class SessionMedia {
     private struct AudioChunk {
         let start: Double

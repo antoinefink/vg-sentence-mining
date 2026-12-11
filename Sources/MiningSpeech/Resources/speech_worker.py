@@ -16,13 +16,15 @@ import sys
 import traceback
 import unicodedata
 
-MODELS = ("parakeet-ultra", "whisper-large-v3", "qwen3-asr-1.7b")
+GGUF_MODELS = {"parakeet-ultra", "cohere-transcribe-2.0"}
+MODELS = (*sorted(GGUF_MODELS), "whisper-large-v3", "qwen3-asr-1.7b")
 LANGUAGES = {"cs": "Czech", "da": "Danish", "nl": "Dutch", "en": "English", "fi": "Finnish",
              "fr": "French", "de": "German", "el": "Greek", "hu": "Hungarian", "id": "Indonesian",
              "it": "Italian", "pl": "Polish", "pt": "Portuguese", "ro": "Romanian", "ru": "Russian",
              "es": "Spanish", "sv": "Swedish", "tr": "Turkish", "uk": "Ukrainian", "vi": "Vietnamese"}
 MODEL_LANGUAGES = {
     "parakeet-ultra": set(LANGUAGES) - {"id", "tr", "vi"},
+    "cohere-transcribe-2.0": {"nl", "en", "fr", "de", "el", "it", "pl", "pt", "es", "vi"},
     "whisper-large-v3": set(LANGUAGES),
     # The forced aligner supports fewer languages than the recognizer.
     "qwen3-asr-1.7b": {"en", "fr", "de", "it", "pt", "ru", "es"},
@@ -160,11 +162,11 @@ class Runner:
         if manifest["protocol"] != 1:
             raise ValueError("Unsupported speech runtime protocol.")
         self.model = model
-        self.glossary_supported = model != "parakeet-ultra"
+        self.glossary_supported = model not in GGUF_MODELS
         path = str(model_path(models, model, manifest["models"][model]))
         self.path = path
-        if model == "parakeet-ultra":
-            if model not in manifest.get("environments", {}):
+        if model in GGUF_MODELS:
+            if model == "parakeet-ultra" and model not in manifest.get("environments", {}):
                 sys.path.insert(0, str(runtime / manifest["native"]["pythonPath"]))
                 os.environ["TRANSCRIBE_LIBRARY"] = str(runtime / manifest["native"]["library"])
             import transcribe_cpp
@@ -210,7 +212,7 @@ class Runner:
         return {"text": text, "words": normalized_words(text, words, len(audio) / SAMPLE_RATE)}
 
     def close(self):
-        if self.model == "parakeet-ultra":
+        if self.model in GGUF_MODELS:
             self.session.close()
             self.native.close()
 

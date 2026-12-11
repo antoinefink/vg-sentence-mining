@@ -2,7 +2,7 @@ import MiningCore
 import SwiftUI
 
 enum SettingsPage: String, CaseIterable {
-    case speech = "Speech", languages = "Languages", anki = "Anki", assistance = "Assistance"
+    case speech = "Speech", languages = "Languages", anki = "Card Export", assistance = "Assistance"
 }
 
 struct SettingsView: View {
@@ -14,7 +14,7 @@ struct SettingsView: View {
         TabView(selection: $model.settingsPage) {
             Tab("Speech", systemImage: "waveform", value: .speech) {
                 Form {
-                    Section("Transcription") { SpeechModelLibrary(model: model) }
+                    SpeechModelLibrary(model: model)
                 }
             }
             Tab("Languages", systemImage: "globe", value: .languages) {
@@ -23,21 +23,20 @@ struct SettingsView: View {
                     GameGlossarySettingsSection(model: model)
                 }
             }
-            Tab("Anki", systemImage: "rectangle.stack", value: .anki) {
+            Tab("Card Export", systemImage: "rectangle.stack", value: .anki) {
                 Form {
                     AnkiSettingsSection(model: model)
-                    if model.ankiCatalog != nil { saveControls }
                 }
             }
             Tab("Assistance", systemImage: "text.bubble", value: .assistance) {
                 Form {
                     Section("Language assistance") {
                         TextField("Codex CLI", text: $model.codexPath)
+                            .onChange(of: model.codexPath) { UserDefaults.standard.set(model.codexPath, forKey: "codexPath") }
                         Text("Codex uses your existing login. Selected text is sent to its OpenAI service; game audio stays local.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     pronunciationSection
-                    saveControls
                 }
             }
         }
@@ -89,9 +88,4 @@ struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private var saveControls: some View {
-        Button("Save", action: model.saveSettings)
-            .disabled(model.refreshingAnki || !model.loadingAnkiFields.isEmpty)
-        if let status = model.settingsStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
-    }
 }

@@ -1,9 +1,17 @@
+import CryptoKit
 import Foundation
 
 public struct AnkiClient: Sendable {
-    private let endpoint = URL(string: "http://127.0.0.1:8765")!
+    private let endpoint: URL
     private let session: URLSession
-    public init(session: URLSession = .shared) { self.session = session }
+    public init(session: URLSession = .shared) {
+        self.init(endpoint: URL(string: "http://127.0.0.1:8765")!, session: session)
+    }
+
+    init(endpoint: URL, session: URLSession = .shared) {
+        self.endpoint = endpoint
+        self.session = session
+    }
 
     public func decks() async throws -> [String] {
         guard let result = try await call("deckNames") as? [String] else { throw MiningError.message("Anki returned an unexpected deck list.") }
@@ -21,7 +29,15 @@ public struct AnkiClient: Sendable {
     }
 
     public func catalog() async throws -> AnkiCatalog {
-        let profile = try await activeProfile()
+        let profile: String
+        do {
+            profile = try await activeProfile()
+        } catch {
+            guard error.localizedDescription == "unsupported action", try await isMeguri() else { throw error }
+            let availability: MeguriAvailability = try await meguriRequest("srs-check")
+            guard availability.ok else { throw MiningError.message("Meguri’s collection is unavailable. Open a collection and reconnect.") }
+            return AnkiCatalog(profileName: nil, decks: [], noteTypes: [])
+        }
         async let deckNames = decks()
         let types = try await call("modelNames") as? [String]
         let allDecks = try await deckNames
@@ -34,9 +50,7 @@ public struct AnkiClient: Sendable {
         try configuration.validate(fields: fieldNames)
         guard try await decks().contains(configuration.deckName) else { throw MiningError.message("The selected Anki deck is missing. Refresh Anki in Settings.") }
         guard try await activeProfile() == configuration.profileName else { throw MiningError.message("Anki changed profiles. Refresh and select an export destination in Settings.") }
-        let normalized = try await Task.detached(priority: .userInitiated) {
-            (word: try AudioNormalizer.normalizedWAV(wordAudio), sentence: try AudioNormalizer.normalizedWAV(sentenceAudio))
-        }.value
+        let normalized = try await Self.normalize(wordAudio: wordAudio, sentenceAudio: sentenceAudio)
         try Task.checkCancellation()
         guard try await activeProfile() == configuration.profileName else { throw MiningError.message("Anki changed profiles. Refresh and select an export destination in Settings.") }
         let id = UUID().uuidString.lowercased()
@@ -74,18 +88,98 @@ public struct AnkiClient: Sendable {
         return result.int64Value
     }
 
+    public func sendToMeguri(word: String, sentence: String, explanation: WordExplanation,
+                             screenshot: Data, sentenceAudio: Data, wordAudio: Data) async throws -> Int64 {
+        let audio = try await Self.normalize(wordAudio: wordAudio, sentenceAudio: sentenceAudio)
+        try Task.checkCancellation()
+        guard try await isMeguri() else { throw MiningError.message("Meguri’s mining bridge is unavailable. Reconnect in Card Export settings.") }
+        func attachment(_ bytes: Data, mimeType: String, source: String) -> [String: String] {
+            ["id": SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+             source: "data:\(mimeType);base64,\(bytes.base64EncodedString())"]
+        }
+        let payload: [String: Any] = [
+            "targetWord": CardHTML.escape(word),
+            "sentence": CardHTML.escape(sentence),
+            "translation": CardHTML.escape(explanation.sentenceTranslation),
+            "definitions": CardHTML.escape(explanation.definition),
+            "wordAudio": [attachment(audio.word, mimeType: "audio/wav", source: "input")],
+            "sentenceAudio": [attachment(audio.sentence, mimeType: "audio/wav", source: "input")],
+            "images": [attachment(screenshot, mimeType: "image/jpeg", source: "src")],
+        ]
+        let result: MeguriReceipt = try await meguriRequest("receive", payload: payload)
+        guard result.success == true, result.created == true, let id = result.id, id > 0 else {
+            throw MiningError.message(result.error ?? "Meguri did not confirm that the note was added.")
+        }
+        return id
+    }
+
+    private static func normalize(wordAudio: Data, sentenceAudio: Data) async throws -> (word: Data, sentence: Data) {
+        try await Task.detached(priority: .userInitiated) {
+            (word: try AudioNormalizer.normalizedWAV(wordAudio), sentence: try AudioNormalizer.normalizedWAV(sentenceAudio))
+        }.value
+    }
+
+    private struct MeguriHello: Decodable { let status: String; let port: Int }
+    private struct MeguriAvailability: Decodable { let ok: Bool }
+    private struct MeguriReceipt: Decodable {
+        let success: Bool?
+        let created: Bool?
+        let id: Int64?
+        let error: String?
+    }
+
+    private func isMeguri() async throws -> Bool {
+        do {
+            let hello: MeguriHello = try await meguriRequest("anki-hello")
+            return hello.status == "connect" && hello.port == endpoint.port
+        } catch is DecodingError {
+            return false
+        }
+    }
+
+    private func meguriRequest<T: Decodable>(_ path: String, payload: [String: Any]? = nil) async throws -> T {
+        var request = URLRequest(url: endpoint.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData)
+        request.timeoutInterval = payload == nil ? 5 : 30
+        if let payload {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        }
+        let (data, response) = try await session.data(for: request, delegate: LoopbackRequestDelegate())
+        guard let status = (response as? HTTPURLResponse)?.statusCode, status == 200 else {
+            if let message = (try? JSONDecoder().decode(MeguriReceipt.self, from: data))?.error {
+                throw MiningError.message(message)
+            }
+            throw MiningError.message("Meguri’s mining bridge returned an unexpected response for /\(path).")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
     private func call(_ action: String, parameters: [String: Any] = [:]) async throws -> Any {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["action": action, "version": 6, "params": parameters])
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request, delegate: LoopbackRequestDelegate())
+        } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .timedOut {
+            throw MiningError.message("Couldn’t reach the card export service on port 8765. In Meguri, turn on AnkiConnect in Settings → Integrations. In Anki, enable the AnkiConnect add-on.")
+        }
         guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MiningError.message("Cannot reach AnkiConnect. Open Anki and enable its AnkiConnect add-on.")
+              let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw MiningError.message("The service on port 8765 returned an unexpected AnkiConnect response.")
         }
         if let error = body["error"] as? String { throw MiningError.message(error) }
         return body["result"] ?? NSNull()
+    }
+}
+
+private final class LoopbackRequestDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

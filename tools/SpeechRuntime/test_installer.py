@@ -15,6 +15,45 @@ spec.loader.exec_module(installer)
 
 
 class InstallerTests(unittest.TestCase):
+    def test_cohere_reuses_verified_handy_weights_without_downloading(self):
+        model = "cohere-transcribe-2.0"
+        repository, revision, filename = installer.MODELS[model]
+        content = b"handy model fixture"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "SpeechRuntime").mkdir()
+            hub = root / ".cache/huggingface/hub" / ("models--" + repository.replace("/", "--"))
+            cached = hub / "snapshots" / revision / filename
+            cached.parent.mkdir(parents=True)
+            cached.write_bytes(content)
+            with patch.object(Path, "home", return_value=root), \
+                    patch.object(installer, "COHERE_SIZE", len(content)), \
+                    patch.object(installer, "COHERE_SHA256", hashlib.sha256(content).hexdigest()), \
+                    patch.dict("sys.modules", {
+                        "huggingface_hub": types.SimpleNamespace(HfApi=None, hf_hub_download=None),
+                        "tqdm": types.ModuleType("tqdm"), "tqdm.auto": types.SimpleNamespace(tqdm=object),
+                        "numpy": types.ModuleType("numpy"), "transcribe_cpp": types.ModuleType("transcribe_cpp"),
+                    }), patch.object(installer, "emit"):
+                installer.download(root, model)
+            manifest = json.loads((root / "SpeechRuntime/manifest.json").read_text())
+            installed = root / "Models" / manifest["models"][model]["path"]
+            self.assertTrue(installed.samefile(cached))
+            cached.unlink()
+            self.assertEqual(installed.read_bytes(), content)
+
+    def test_cohere_does_not_link_invalid_cache_contents(self):
+        repository, revision, filename = installer.MODELS["cohere-transcribe-2.0"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cached = root / ".cache/huggingface/hub" / ("models--" + repository.replace("/", "--")) / "snapshots" / revision / filename
+            cached.parent.mkdir(parents=True)
+            cached.write_bytes(b"corrupt")
+            installed = root / "Models" / filename
+            with patch.object(Path, "home", return_value=root), patch.object(installer, "COHERE_SIZE", 7), patch.object(installer, "emit"):
+                self.assertFalse(installer.reuse_cohere(installed, repository, revision))
+                self.assertFalse(installed.exists())
+                self.assertEqual(cached.read_bytes(), b"corrupt")
+
     def test_only_the_requested_model_is_downloaded_and_published(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
