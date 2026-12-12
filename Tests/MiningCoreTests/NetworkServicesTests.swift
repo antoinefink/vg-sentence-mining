@@ -109,6 +109,52 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
         #expect(requests.withLock { $0.allSatisfy { $0.url?.host == "api.replicate.com" } })
     }
 
+    @Test(arguments: [
+        #"{"id":"other","status":"succeeded","output":"https://replicate.delivery/other.mp3"}"#,
+        #"{"id":"original","output":"private-provider-detail"}"#,
+    ])
+    func rejectsInvalidPronunciationPollsAndCancelsOnlyTheOriginalPrediction(reply: String) async throws {
+        let requests = Mutex<[String]>([])
+        let network = session { request in
+            let path = request.url!.path
+            requests.withLock { $0.append("\(request.httpMethod!) \(path)") }
+            let body = path.hasSuffix("/predictions") ? #"{"id":"original","status":"processing"}"# : reply
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        do {
+            _ = try await ReplicatePronunciation(session: network).generate(word: "Hola", language: .spanish, token: "test-token")
+            Issue.record("An invalid prediction must not return audio")
+        } catch {
+            #expect(error.localizedDescription == "Replicate returned an invalid prediction.")
+        }
+        #expect(requests.withLock { $0 } == [
+            "POST /v1/models/minimax/speech-2.8-hd/predictions",
+            "GET /v1/predictions/original",
+            "POST /v1/predictions/original/cancel",
+        ])
+    }
+
+    @Test(arguments: [16_385, 5 * 1024 * 1024, 5 * 1024 * 1024 + 1])
+    func pronunciationAudioWithoutContentLengthHonorsTheStreamingLimit(size: Int) async throws {
+        var fixture = Data(repeating: 0x41, count: size)
+        fixture[0] = 0x42
+        fixture[size - 1] = 0x43
+        let network = session { [fixture] request in
+            let data = request.httpMethod == "POST"
+                ? Data(#"{"id":"abc123","status":"succeeded","output":"https://replicate.delivery/word.mp3"}"#.utf8) : fixture
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+        }
+        let client = ReplicatePronunciation(session: network)
+        if size > 5 * 1024 * 1024 {
+            await #expect(throws: MiningError.self) {
+                try await client.generate(word: "Hola", language: .spanish, token: "test-token")
+            }
+        } else {
+            let audio = try await client.generate(word: "Hola", language: .spanish, token: "test-token")
+            #expect(audio == fixture)
+        }
+    }
+
     @Test func pollsPendingPredictionsAndDoesNotExposeProviderErrorBodies() async throws {
         let calls = Mutex(0)
         let network = session { request in

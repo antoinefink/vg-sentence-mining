@@ -43,6 +43,7 @@ public struct ReplicatePronunciation: Sendable {
     }
     private let session: URLSession
     private let api = URL(string: "https://api.replicate.com/v1/")!
+    private static let invalidPrediction = MiningError.message("Replicate returned an invalid prediction.")
 
     public init(session: URLSession? = nil) {
         let configuration = URLSessionConfiguration.ephemeral
@@ -79,16 +80,18 @@ public struct ReplicatePronunciation: Sendable {
             request.setValue("60s", forHTTPHeaderField: "Cancel-After")
             request.httpBody = try JSONSerialization.data(withJSONObject: ["input": input])
             var prediction = try await fetchPrediction(request)
-            guard !prediction.id.isEmpty, prediction.id.count <= 128, prediction.id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
-                throw MiningError.message("Replicate returned an invalid prediction.")
+            let id = prediction.id
+            guard !id.isEmpty, id.count <= 128, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+                throw Self.invalidPrediction
             }
-            predictionID = prediction.id
+            predictionID = id
             predictionPending = prediction.status == "starting" || prediction.status == "processing"
             let deadline = ContinuousClock.now.advanced(by: .seconds(75))
-            while prediction.status == "starting" || prediction.status == "processing" {
+            while predictionPending {
                 guard ContinuousClock.now < deadline else { throw MiningError.message("Word audio took too long. Please retry.") }
                 try await Task.sleep(for: .seconds(1))
-                prediction = try await fetchPrediction(authorized(api.appendingPathComponent("predictions/\(predictionID!)"), token: token))
+                prediction = try await fetchPrediction(authorized(api.appendingPathComponent("predictions/\(id)"), token: token))
+                guard prediction.id == id else { throw Self.invalidPrediction }
                 predictionPending = prediction.status == "starting" || prediction.status == "processing"
             }
             guard prediction.status == "succeeded", let output = prediction.output, let url = URL(string: output),
@@ -102,11 +105,21 @@ public struct ReplicatePronunciation: Sendable {
             guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= limit else {
                 throw MiningError.message("The generated audio could not be downloaded. Please retry.")
             }
-            var audio = Data()
+            // Batch appends to Data, while bounding streams without a Content-Length.
+            var audio = Data(capacity: max(0, Int(response.expectedContentLength)))
+            let chunkSize = 16 * 1024
+            var chunk = [UInt8]()
+            chunk.reserveCapacity(chunkSize)
             for try await byte in bytes {
-                guard audio.count < limit else { throw MiningError.message("The generated audio could not be downloaded. Please retry.") }
-                audio.append(byte)
+                guard audio.count + chunk.count < limit else { throw MiningError.message("The generated audio could not be downloaded. Please retry.") }
+                chunk.append(byte)
+                if chunk.count == chunkSize {
+                    try Task.checkCancellation()
+                    audio.append(contentsOf: chunk)
+                    chunk.removeAll(keepingCapacity: true)
+                }
             }
+            audio.append(contentsOf: chunk)
             guard !audio.isEmpty else { throw MiningError.message("The generated audio could not be downloaded. Please retry.") }
             try Task.checkCancellation()
             return audio
@@ -135,7 +148,9 @@ public struct ReplicatePronunciation: Sendable {
     private func fetchPrediction(_ request: URLRequest) async throws -> Prediction {
         let (data, response) = try await session.data(for: request)
         switch (response as? HTTPURLResponse)?.statusCode {
-        case 200, 201: return try JSONDecoder().decode(Prediction.self, from: data)
+        case 200, 201:
+            guard let prediction = try? JSONDecoder().decode(Prediction.self, from: data) else { throw Self.invalidPrediction }
+            return prediction
         case 401, 403: throw MiningError.message("Replicate rejected the API key. Replace it in Settings.")
         case 402: throw MiningError.message("Add credit to your Replicate account to generate word audio.")
         case 429: throw MiningError.message("Replicate is busy. Please retry shortly.")
