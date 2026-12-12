@@ -110,12 +110,19 @@ def normalized_words(text: str, words: list[dict], duration: float) -> list[dict
                 # The two real intervals overlap. Interpolate between their onsets.
                 prior = output[-1]["start"]
                 left = prior + max(0.0, right - prior) / (len(missing) + 1)
-            step = max(0.0, right - left) / len(missing)
+            # A surviving word end is also an anchor, even when several
+            # consecutive words have no onset.
+            first = 0
             for index, j in enumerate(missing):
-                onset, endpoint = left + index * step, times[j][1]
-                if endpoint is None or not onset < endpoint <= right:
-                    endpoint = left + (index + 1) * step
-                times[j] = (onset, endpoint)
+                endpoint = times[j][1]
+                if endpoint is None or not left < endpoint <= right:
+                    if index + 1 < len(missing):
+                        continue
+                    endpoint = max(left, right)
+                step = (endpoint - left) / (index + 1 - first)
+                for k in range(first, index + 1):
+                    times[missing[k]] = (left + (k - first) * step, left + (k + 1 - first) * step)
+                left, first = endpoint, index + 1
             start, end = times[i]
         start = min(max(output[-1]["start"] if output else 0.0, start), duration - minimum)
         if end is None or end <= start:

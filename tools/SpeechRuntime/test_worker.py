@@ -143,10 +143,12 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual({(w["start"], w["end"]) for w in words}, {(2.4, 2.8)})
         self.assertEqual(worker.normalized_words("! ...", [], 3), [])
 
-    def test_missing_onset_preserves_a_valid_end(self):
-        raw = [{"text": "A", "start": 0.1, "end": 0.5}, {"text": "B", "end": 0.9}]
-        self.assertEqual(worker.normalized_words("A B", raw, 8)[1],
-                         {"text": "B", "start": 0.5, "end": 0.9})
+    def test_missing_onsets_preserve_valid_ends(self):
+        raw = [{"text": "A", "start": 0.1, "end": 0.5}, {"text": "B", "end": 0.9},
+               {"text": "C", "end": 1.3}]
+        words = worker.normalized_words("A B C", raw, 8)
+        self.assertEqual(words[1], {"text": "B", "start": 0.5, "end": 0.9})
+        self.assertEqual(words[2], {"text": "C", "start": 0.9, "end": 1.3})
 
     def test_matching_letters_skip_quadratic_diff(self):
         raw = [{"text": "Ja", "start": i / 10, "end": (i + 1) / 10} for i in range(75)]
