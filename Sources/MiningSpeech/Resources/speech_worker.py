@@ -71,33 +71,61 @@ def normalized_words(text: str, words: list[dict], duration: float) -> list[dict
         start = len(source)
         source += lexical(token)
         spans.append((start, len(source)))
-    mapped = {}
-    for block in SequenceMatcher(None, source, target, autojunk=False).get_matching_blocks():
-        for offset in range(block.size):
-            mapped[block.a + offset] = owners[block.b + offset]
+    if source == target:
+        mapped = owners
+    elif not target:
+        mapped = [None] * len(source)
+    else:
+        mapped = [None] * len(source)
+        for a, b, size in SequenceMatcher(None, source, target, autojunk=False).get_matching_blocks():
+            mapped[a:a + size] = owners[b:b + size]
 
     times = []
     for start, end in spans:
-        indices = {mapped[i] for i in range(start, end) if i in mapped}
-        starts = [finite(words[i].get("start")) for i in sorted(indices)]
-        ends = [finite(words[i].get("end")) for i in sorted(indices)]
-        starts = [v for v in starts if v is not None]
+        indices = set(mapped[start:end]) - {None}
+        starts = [finite(words[i].get("start")) for i in indices]
+        ends = [finite(words[i].get("end")) for i in indices]
+        starts = [v for v in starts if v is not None and 0 <= v < duration]
         ends = [v for v in ends if v is not None]
         times.append((min(starts) if starts else None, max(ends) if ends else None))
 
     output = []
-    minimum = min(0.02, duration)
-    for i, (token, (start, end)) in enumerate(zip(tokens, times)):
-        if start is None:
-            next_start = next((a for a, _ in times[i + 1:] if a is not None), duration)
-            start = output[-1]["end"] if output else max(0.0, next_start - minimum)
-        start = min(max(0.0, start), max(0.0, duration - minimum))
+    minimum = min(0.02, duration / len(tokens))
+    first_word = next((i for i, (a, b) in enumerate(spans) if a != b), len(tokens))
+    for i in range(first_word, len(tokens)):
+        token = tokens[i]
+        start, end = times[i]
+        if spans[i][0] == spans[i][1]:
+            # Standalone punctuation belongs to speech, never to the pause after it.
+            output.append({**output[-1], "text": token})
+            continue
+        elif start is None:
+            # Distribute a missing run once, instead of collapsing every word
+            # onto the same final timestamp or jumping past a later anchor.
+            stop = next((j for j in range(i + 1, len(times)) if times[j][0] is not None), len(times))
+            right = times[stop][0] if stop < len(times) else duration
+            left = output[-1]["end"] if output else 0.0
+            missing = [j for j in range(i, stop) if spans[j][0] != spans[j][1]]
+            if output and left >= right:
+                # The two real intervals overlap. Interpolate between their onsets.
+                prior = output[-1]["start"]
+                left = prior + max(0.0, right - prior) / (len(missing) + 1)
+            step = max(0.0, right - left) / len(missing)
+            for index, j in enumerate(missing):
+                onset, endpoint = left + index * step, times[j][1]
+                if endpoint is None or not onset < endpoint <= right:
+                    endpoint = left + (index + 1) * step
+                times[j] = (onset, endpoint)
+            start, end = times[i]
+        start = min(max(output[-1]["start"] if output else 0.0, start), duration - minimum)
         if end is None or end <= start:
             end = start + minimum
         # Observed aligner words span multi-second pauses. Keep the onset and
         # a generous speech interval instead of exporting the whole pause.
         maximum = min(3.0, max(2.0, 0.08 * len(lexical(token))))
         end = min(duration, max(start + minimum, min(end, start + maximum)))
+        if i == first_word:
+            output.extend({"text": mark, "start": start, "end": end} for mark in tokens[:first_word])
         output.append({"text": token, "start": start, "end": end})
     return output
 

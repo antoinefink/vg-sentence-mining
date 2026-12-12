@@ -104,10 +104,55 @@ class ModelLocationTests(unittest.TestCase):
 
 class NormalizationTests(unittest.TestCase):
     def assert_playable(self, words, duration):
+        starts = [word["start"] for word in words]
+        self.assertEqual(starts, sorted(starts))
         for word in words:
             self.assertTrue(math.isfinite(word["start"]) and math.isfinite(word["end"]))
             self.assertTrue(0 <= word["start"] < word["end"] <= duration, word)
             self.assertLessEqual(word["end"] - word["start"], 3.000001)
+
+    def test_missing_alignment_spreads_repeated_words_through_window(self):
+        for duration in (0.01, 8.0):
+            words = worker.normalized_words("Nein nein nein!", [], duration)
+            self.assert_playable(words, duration)
+            self.assertEqual(len({word["start"] for word in words}), 3)
+            self.assertEqual(words[0]["start"], 0)
+            self.assertLess(words[1]["end"], duration)
+
+    def test_missing_words_fit_between_real_onsets_even_during_overlap(self):
+        for previous_end in (0.4, 1.4):
+            raw = [{"text": "ab", "start": 0.2, "end": previous_end},
+                   {"text": "yz", "start": 1.0, "end": 1.3}]
+            words = worker.normalized_words("ab cd ef yz", raw, 2)
+            self.assert_playable(words, 2)
+            self.assertEqual(words[0], raw[0])
+            self.assertEqual(words[-1], raw[-1])
+            self.assertTrue(0.2 < words[1]["start"] < words[2]["start"] < 1)
+
+    def test_punctuation_does_not_span_the_following_pause(self):
+        raw = [{"text": "Bonjour", "start": 0.1, "end": 0.45},
+               {"text": "Oui", "start": 4.0, "end": 4.2}]
+        words = worker.normalized_words("Bonjour ! Oui", raw, 5)
+        self.assert_playable(words, 5)
+        self.assertLessEqual(words[1]["end"], 0.5)
+
+    def test_leading_punctuation_stays_with_the_first_spoken_word(self):
+        raw = [{"text": "Salut", "start": 2.4, "end": 2.8}]
+        words = worker.normalized_words("— « Salut !", raw, 3)
+        self.assertEqual([w["text"] for w in words], ["—", "«", "Salut", "!"])
+        self.assertEqual({(w["start"], w["end"]) for w in words}, {(2.4, 2.8)})
+        self.assertEqual(worker.normalized_words("! ...", [], 3), [])
+
+    def test_missing_onset_preserves_a_valid_end(self):
+        raw = [{"text": "A", "start": 0.1, "end": 0.5}, {"text": "B", "end": 0.9}]
+        self.assertEqual(worker.normalized_words("A B", raw, 8)[1],
+                         {"text": "B", "start": 0.5, "end": 0.9})
+
+    def test_matching_letters_skip_quadratic_diff(self):
+        raw = [{"text": "Ja", "start": i / 10, "end": (i + 1) / 10} for i in range(75)]
+        with patch.object(worker, "SequenceMatcher", side_effect=AssertionError("unexpected diff")):
+            words = worker.normalized_words(" ".join(["Ja"] * len(raw)), raw, 8)
+        self.assertEqual(words, raw)
 
     def test_qwen_restores_punctuation_case_and_split_tokens(self):
         text = "¡Busca a Vesemir! Weißgarten, d'Artagnan."
