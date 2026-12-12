@@ -3,6 +3,29 @@ import Foundation
 import Testing
 @testable import MiningCore
 
+@Test func converterDelayDoesNotTurnJitterIntoMissingAudio() throws {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+    let resampler = try CaptureAudioResampler(inputFormat: format)
+    let packet = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+    packet.frameLength = 480
+    for channel in 0..<2 {
+        packet.floatChannelData?[channel].initialize(repeating: 0, count: 480)
+    }
+    let origin = Date(timeIntervalSince1970: 1000)
+    var timeline = CaptureAudioTimeline()
+    for seconds in [0.0, 0.07, 0.02] {
+        let delay = resampler.bufferedDuration
+        let samples = try resampler.convert(packet)
+        let adjustment = try timeline.align(sampleCount: samples.count, at: origin.addingTimeInterval(seconds - delay))
+        #expect(adjustment.silenceSamples == 0)
+        #expect(adjustment.trimmedSamples == 0)
+    }
+    let tail = try resampler.finish()
+    _ = try timeline.align(sampleCount: tail.count, at: origin.addingTimeInterval(0.03 - Double(tail.count) / 16000))
+    #expect(timeline.sampleCount == 480)
+    #expect(resampler.bufferedDuration == 0)
+}
+
 @Test(arguments: [false, true]) func dialogueFromEitherStereoChannelSurvivesMonoCapture(interleaved: Bool) throws {
     let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: interleaved))
     func tone(left: Float, right: Float) throws -> [Float] {

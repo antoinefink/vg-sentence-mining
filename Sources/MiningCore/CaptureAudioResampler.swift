@@ -8,10 +8,13 @@ public final class CaptureAudioResampler {
     private var finished = false
 
     public let inputFormat: AVAudioFormat
+    /// Time still held by the converter before the next packet's first input frame.
+    public private(set) var bufferedDuration: TimeInterval = 0
 
     public init(inputFormat: AVAudioFormat) throws {
         let target = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
-        guard let converter = AVAudioConverter(from: inputFormat, to: target) else {
+        guard inputFormat.sampleRate.isFinite, inputFormat.sampleRate > 0,
+              let converter = AVAudioConverter(from: inputFormat, to: target) else {
             throw MiningError.message("Cannot convert the game's audio format.")
         }
         // The default stereo-to-mono channel map only keeps the left channel.
@@ -25,13 +28,17 @@ public final class CaptureAudioResampler {
         guard !finished, input.format == inputFormat else {
             throw MiningError.message("Cannot prepare the game's audio for conversion.")
         }
-        return try render(input)
+        let samples = try render(input)
+        bufferedDuration += Double(input.frameLength) / inputFormat.sampleRate
+            - Double(samples.count) / converter.outputFormat.sampleRate
+        return samples
     }
 
     /// Drain delayed samples once, before a discontinuity, format change or stop.
     public func finish() throws -> [Float] {
         guard !finished else { return [] }
         finished = true
+        bufferedDuration = 0
         guard outputBuffer != nil else { return [] }
         return try render(nil)
     }

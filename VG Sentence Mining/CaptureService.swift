@@ -120,8 +120,7 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         let date = Date(timeIntervalSince1970: hostEpoch + buffer.presentationTimeStamp.seconds)
         do {
             if type == .audio {
-                let samples = try audioSamples(buffer, date: date)
-                if !samples.isEmpty { yield(.audio(AudioPacket(samples: samples, date: date))) }
+                if let packet = try audioPacket(buffer, date: date) { yield(.audio(packet)) }
             } else if type == .screen {
                 guard let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
                       let rawStatus = attachments.first?[.status] as? Int,
@@ -162,8 +161,8 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    private func audioSamples(_ buffer: CMSampleBuffer, date: Date) throws -> [Float] {
-        guard buffer.numSamples > 0, let description = buffer.formatDescription else { return [] }
+    private func audioPacket(_ buffer: CMSampleBuffer, date: Date) throws -> AudioPacket? {
+        guard buffer.numSamples > 0, let description = buffer.formatDescription else { return nil }
         let format = AVAudioFormat(cmAudioFormatDescription: description)
         // Keep converter latency on the original side of a gap or overlap.
         let offset = lastAudioEnd.map { date.timeIntervalSince($0) } ?? 0
@@ -173,6 +172,7 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
             resampler = try CaptureAudioResampler(inputFormat: format)
         }
         guard let resampler else { throw MiningError.message("Cannot convert the game's audio format.") }
+        let firstSample = date.addingTimeInterval(-resampler.bufferedDuration)
         let samples = try buffer.withAudioBufferList { list, _ in
             guard let input = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: list.unsafePointer) else {
                 throw MiningError.message("Cannot read the game's captured audio samples.")
@@ -180,6 +180,6 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
             return try resampler.convert(input)
         }
         lastAudioEnd = date.addingTimeInterval(Double(buffer.numSamples) / format.sampleRate)
-        return samples
+        return samples.isEmpty ? nil : AudioPacket(samples: samples, date: firstSample)
     }
 }
