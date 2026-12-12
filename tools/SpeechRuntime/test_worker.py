@@ -76,6 +76,12 @@ class ModelLocationTests(unittest.TestCase):
             self.assertEqual(worker.model_path(root, "qwen3-aligner", {
                 "path": "qwen3-aligner/revision-3", "revision": "revision-3"
             }), aligner)
+            cohere = root / "cohere-transcribe-2.0/rev/weights.gguf"
+            cohere.parent.mkdir(parents=True)
+            cohere.touch()
+            self.assertEqual(worker.model_path(root, "cohere-transcribe-2.0", {
+                "path": "/old/weights.gguf", "revision": "rev"
+            }), cohere)
 
     def test_installer_writes_portable_model_paths(self):
         install_path = Path(__file__).with_name("install.py")

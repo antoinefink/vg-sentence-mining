@@ -19,31 +19,66 @@ public struct SpeechInstallProgress: Sendable, Decodable {
 }
 
 public enum SpeechInstallation {
+    private struct Manifest: Decodable {
+        let `protocol`: Int
+        let models: [String: [String: String]]?
+        let environments: [String: String]?
+
+        static func load(from runtime: URL) -> Manifest? {
+            guard let data = try? Data(contentsOf: runtime.appendingPathComponent("manifest.json")),
+                  let manifest = try? JSONDecoder().decode(Self.self, from: data),
+                  manifest.protocol == 1 else { return nil }
+            return manifest
+        }
+    }
+
     public static func python(runtime: URL, model: TranscriptionModel) -> URL {
-        let isolated = runtime.appendingPathComponent("Environments/\(model.rawValue)/.venv/bin/python")
-        if let data = try? Data(contentsOf: runtime.appendingPathComponent("manifest.json")),
-           let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let environments = manifest["environments"] as? [String: String],
-           environments[model.rawValue] == "Environments/\(model.rawValue)/.venv/bin/python" { return isolated }
-        return runtime.appendingPathComponent(".venv/bin/python")
+        python(runtime: runtime, model: model, manifest: Manifest.load(from: runtime))
+    }
+
+    private static func python(runtime: URL, model: TranscriptionModel, manifest: Manifest?) -> URL {
+        let path = "Environments/\(model.rawValue)/.venv/bin/python"
+        return runtime.appendingPathComponent(manifest?.environments?[model.rawValue] == path ? path : ".venv/bin/python")
+    }
+
+    public static func installedModels(in directories: SpeechDirectories) -> Set<TranscriptionModel> {
+        guard let manifest = Manifest.load(from: directories.runtimeDirectory) else { return [] }
+        return Set(TranscriptionModel.allCases.filter { isInstalled($0, in: directories, manifest: manifest) })
     }
 
     public static func isInstalled(_ model: TranscriptionModel, in directories: SpeechDirectories) -> Bool {
-        guard FileManager.default.isExecutableFile(atPath: python(runtime: directories.runtimeDirectory, model: model).path),
-              let data = try? Data(contentsOf: directories.runtimeDirectory.appendingPathComponent("manifest.json")),
-              let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              manifest["protocol"] as? Int == 1,
-              let models = manifest["models"] as? [String: [String: String]] else { return false }
+        guard let manifest = Manifest.load(from: directories.runtimeDirectory) else { return false }
+        return isInstalled(model, in: directories, manifest: manifest)
+    }
+
+    private static func isInstalled(_ model: TranscriptionModel, in directories: SpeechDirectories, manifest: Manifest) -> Bool {
+        let interpreter = python(runtime: directories.runtimeDirectory, model: model, manifest: manifest)
+        guard FileManager.default.isExecutableFile(atPath: interpreter.path), let models = manifest.models else { return false }
         let required = model == .qwen3ASR ? [model.rawValue, "qwen3-aligner"] : [model.rawValue]
         return required.allSatisfy { name in
-            guard let metadata = models[name], let stored = metadata["path"], let revision = metadata["revision"] else { return false }
+            guard let metadata = models[name], let stored = metadata["path"], !stored.isEmpty,
+                  let revision = metadata["revision"], !revision.isEmpty else { return false }
+            let singleFile = model == .parakeetUltra || model == .cohereTranscribe2
             // Retain support for installations made before relative manifests.
             let relative = stored.hasPrefix("/")
-                ? name + "/" + revision + (name == "parakeet-ultra" ? "/" + URL(fileURLWithPath: stored).lastPathComponent : "")
+                ? name + "/" + revision + (singleFile ? "/" + URL(fileURLWithPath: stored).lastPathComponent : "")
                 : stored
             guard !relative.hasPrefix("/"), !relative.split(separator: "/").contains("..") else { return false }
-            return FileManager.default.fileExists(atPath: directories.modelsDirectory.appendingPathComponent(relative).path)
+            let url = directories.modelsDirectory.appendingPathComponent(relative)
+            if singleFile { return nonemptyFile(url) }
+            guard let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
+                                                             options: .skipsHiddenFiles) else { return false }
+            for case let file as URL in files where ["safetensors", "npz", "bin"].contains(file.pathExtension) {
+                if nonemptyFile(file) { return true }
+            }
+            return false
         }
+    }
+
+    private static func nonemptyFile(_ url: URL) -> Bool {
+        // Cohere installations can link to verified weights on another volume.
+        let values = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        return values?.isRegularFile == true && (values?.fileSize ?? 0) > 0
     }
 }
 

@@ -54,13 +54,49 @@ import Testing
         "qwen3-asr-1.7b": ["path": "qwen3-asr-1.7b/rev", "revision": "rev"],
         "qwen3-aligner": ["path": "qwen3-aligner/rev", "revision": "rev"]]]
     try JSONSerialization.data(withJSONObject: manifest).write(to: directories.runtimeDirectory.appendingPathComponent("manifest.json"))
-    try FileManager.default.createDirectory(at: directories.modelsDirectory.appendingPathComponent("qwen3-asr-1.7b/rev"), withIntermediateDirectories: true)
+    let recognizer = directories.modelsDirectory.appendingPathComponent("qwen3-asr-1.7b/rev")
+    let aligner = directories.modelsDirectory.appendingPathComponent("qwen3-aligner/rev")
+    try FileManager.default.createDirectory(at: recognizer.appendingPathComponent("weights"), withIntermediateDirectories: true)
+    try Data([1]).write(to: recognizer.appendingPathComponent("weights/model.safetensors"))
     #expect(!SpeechInstallation.isInstalled(.qwen3ASR, in: directories))
-    try FileManager.default.createDirectory(at: directories.modelsDirectory.appendingPathComponent("qwen3-aligner/rev"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: aligner, withIntermediateDirectories: true)
+    try Data([1]).write(to: aligner.appendingPathComponent("config.json"))
+    try FileManager.default.createDirectory(at: aligner.appendingPathComponent(".cache"), withIntermediateDirectories: true)
+    try Data([1]).write(to: aligner.appendingPathComponent(".cache/partial.npz"))
+    let weights = aligner.appendingPathComponent("model.npz")
+    try Data().write(to: weights)
+    #expect(!SpeechInstallation.isInstalled(.qwen3ASR, in: directories))
+    try Data([2]).write(to: weights)
     #expect(SpeechInstallation.isInstalled(.qwen3ASR, in: directories))
+    #expect(SpeechInstallation.installedModels(in: directories) == [.qwen3ASR])
     #expect(!SpeechInstallation.isInstalled(.whisperLargeV3, in: directories))
     try FileManager.default.removeItem(at: python)
     #expect(!SpeechInstallation.isInstalled(.qwen3ASR, in: directories))
+}
+
+@Test func nativeModelRequiresNonemptyWeightsAndSupportsRelocatedLinks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let directories = SpeechDirectories(directory: root)
+    let bin = directories.runtimeDirectory.appendingPathComponent(".venv/bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: bin.appendingPathComponent("python"), withDestinationURL: URL(fileURLWithPath: "/bin/sh"))
+    let name = TranscriptionModel.cohereTranscribe2.rawValue
+    let manifest: [String: Any] = ["protocol": 1, "models": [
+        name: ["path": "/previous/Models/\(name)/rev/weights.gguf", "revision": "rev"]]]
+    try JSONSerialization.data(withJSONObject: manifest).write(to: directories.runtimeDirectory.appendingPathComponent("manifest.json"))
+    let folder = directories.modelsDirectory.appendingPathComponent("\(name)/rev")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let cache = root.appendingPathComponent("cached")
+    try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("weights.gguf"), withDestinationURL: cache)
+    #expect(SpeechInstallation.installedModels(in: directories).isEmpty)
+    try Data().write(to: cache)
+    #expect(SpeechInstallation.installedModels(in: directories).isEmpty)
+    try Data([1]).write(to: cache)
+    #expect(SpeechInstallation.installedModels(in: directories) == [.cohereTranscribe2])
+    try FileManager.default.removeItem(at: cache)
+    try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+    #expect(SpeechInstallation.installedModels(in: directories).isEmpty)
 }
 
 @Test func modelInstallationIntegration() async throws {

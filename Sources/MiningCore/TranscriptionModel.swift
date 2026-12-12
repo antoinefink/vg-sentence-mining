@@ -44,4 +44,10 @@ public enum TranscriptionModel: String, CaseIterable, Codable, Sendable {
         case .qwen3ASR: [GameLanguage.english, .french, .german, .italian, .portuguese, .russian, .spanish].contains(language)
         }
     }
+
+    public static func fallback(for language: GameLanguage, installed: Set<Self>) -> Self {
+        let preferred: Self = parakeetUltra.supports(language) ? .parakeetUltra : .whisperLargeV3
+        if installed.contains(preferred) { return preferred }
+        return allCases.first { installed.contains($0) && $0.supports(language) } ?? preferred
+    }
 }

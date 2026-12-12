@@ -181,7 +181,7 @@ def model_path(models: Path, name: str, metadata: dict) -> Path:
         # Older installed manifests recorded absolute paths. Rebase their
         # installed layout onto the folder explicitly selected by the user.
         relative = Path(name) / metadata["revision"]
-        if name == "parakeet-ultra":
+        if name in GGUF_MODELS:
             relative /= Path(metadata["path"]).name
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("The model manifest path must stay within the models folder.")

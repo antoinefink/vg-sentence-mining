@@ -48,3 +48,14 @@ import Testing
     #expect(!PronunciationModel.inworldTTS2.supports(.ukrainian))
     #expect(PronunciationModel.gemini31Flash.supports(.ukrainian))
 }
+
+@Test func switchingLanguagesPrefersAnInstalledCompatibleRecognizer() {
+    #expect(TranscriptionModel.fallback(for: .dutch, installed: [.qwen3ASR, .whisperLargeV3]) == .whisperLargeV3)
+    #expect(TranscriptionModel.fallback(for: .dutch, installed: [.qwen3ASR, .cohereTranscribe2]) == .cohereTranscribe2)
+    #expect(TranscriptionModel.fallback(for: .german, installed: [.parakeetUltra, .whisperLargeV3]) == .parakeetUltra)
+    #expect(TranscriptionModel.fallback(for: .vietnamese, installed: [.cohereTranscribe2]) == .cohereTranscribe2)
+    #expect(TranscriptionModel.fallback(for: .turkish, installed: [.parakeetUltra]) == .whisperLargeV3)
+    for language in GameLanguage.allCases {
+        #expect(TranscriptionModel.fallback(for: language, installed: []).supports(language))
+    }
+}

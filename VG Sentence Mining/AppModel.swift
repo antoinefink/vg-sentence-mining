@@ -130,7 +130,7 @@ import ScreenCaptureKit
     init() {
         refreshInstalledModels()
         if !transcriptionModel.supports(language) {
-            transcriptionModel = .whisperLargeV3
+            transcriptionModel = .fallback(for: language, installed: installedModels)
             UserDefaults.standard.set(transcriptionModel.rawValue, forKey: "transcriptionModel")
         }
         if !pronunciationModel.supports(language) { pronunciationModel = .gemini31Flash }
@@ -188,6 +188,7 @@ import ScreenCaptureKit
 
     func loadModels() {
         guard canChangeTranscriptionModel else { return }
+        installationError = nil
         refreshInstalledModels()
         guard installedModels.contains(transcriptionModel) else {
             modelsReady = false
@@ -211,7 +212,7 @@ import ScreenCaptureKit
     }
 
     func refreshInstalledModels() {
-        installedModels = Set(TranscriptionModel.allCases.filter { SpeechInstallation.isInstalled($0, in: speechDirectories) })
+        installedModels = SpeechInstallation.installedModels(in: speechDirectories)
     }
 
     func installModel(_ choice: TranscriptionModel) {
@@ -237,13 +238,12 @@ import ScreenCaptureKit
                 try Task.checkCancellation()
                 installingModel = nil
                 installationProgress = nil
-                refreshInstalledModels()
                 loadModels()
             } catch {
                 installingModel = nil
                 installationProgress = nil
                 refreshInstalledModels()
-                if error is CancellationError {
+                if Task.isCancelled || error is CancellationError {
                     status = "Installation cancelled. Retry when you’re ready."
                 } else {
                     installationError = error.localizedDescription
@@ -255,7 +255,9 @@ import ScreenCaptureKit
     }
 
     func cancelInstallation() {
-        installationTask?.cancel()
+        guard let installationTask, !installationTask.isCancelled else { return }
+        installationID = UUID()
+        installationTask.cancel()
         installationProgress = .init(message: "Cancelling installation…")
     }
 
@@ -325,7 +327,7 @@ import ScreenCaptureKit
             changes.append("Word pronunciation switched to \(pronunciationModel.name).")
         }
         if !transcriptionModel.supports(language) {
-            let replacement: TranscriptionModel = TranscriptionModel.parakeetUltra.supports(language) ? .parakeetUltra : .whisperLargeV3
+            let replacement = TranscriptionModel.fallback(for: language, installed: installedModels)
             changes.append("Transcription switched to \(replacement.name).")
             setTranscriptionModel(replacement)
         }
