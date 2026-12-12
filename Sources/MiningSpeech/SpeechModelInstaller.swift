@@ -84,14 +84,16 @@ public enum SpeechInstallation {
 
 /// Installs only the requested model. Runtime packages and model revisions are pinned.
 public final class SpeechModelInstaller: Sendable {
-    private let runner = InstallProcess()
     private static let uvVersion = "0.13.7"
+    private static let uvDirectory = "Bootstrap/uv-\(uvVersion)"
+    static let uvExecutable = uvDirectory + "/uv-aarch64-apple-darwin/uv"
     private static let uvHash = "81b811b57e4624df7ed3aac148e0359100d9962f3d9dce00aec533dc2e086731"
 
     public init() {}
 
     public func install(_ model: TranscriptionModel, in directories: SpeechDirectories,
                         progress: @escaping @Sendable (SpeechInstallProgress) -> Void) async throws {
+        let runner = InstallProcess()
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
             let fm = FileManager.default
@@ -119,7 +121,7 @@ public final class SpeechModelInstaller: Sendable {
             let log = logs.appendingPathComponent("installation.log")
             try Data().write(to: log, options: .atomic)
             progress(.init(message: "Preparing the speech engine…"))
-            let uv = try await bootstrap(runtime: runtime, log: log)
+            let uv = try await bootstrap(runtime: runtime, log: log, runner: runner)
             var environment = SpeechProcess.environment()
             environment["UV_PYTHON_INSTALL_DIR"] = runtime.appendingPathComponent("Python").path
             environment["UV_CACHE_DIR"] = runtime.appendingPathComponent("cache/uv").path
@@ -146,12 +148,12 @@ public final class SpeechModelInstaller: Sendable {
             guard SpeechInstallation.isInstalled(model, in: directories) else {
                 throw MiningError.message("The installation is incomplete. Retry to finish the download.")
             }
-        } onCancel: { self.runner.cancel() }
+        } onCancel: { runner.cancel() }
     }
 
-    private func bootstrap(runtime: URL, log: URL) async throws -> URL {
-        let root = runtime.appendingPathComponent("Bootstrap/uv-\(Self.uvVersion)")
-        let executable = root.appendingPathComponent("uv-aarch64-apple-darwin/uv")
+    private func bootstrap(runtime: URL, log: URL, runner: InstallProcess) async throws -> URL {
+        let root = runtime.appendingPathComponent(Self.uvDirectory)
+        let executable = runtime.appendingPathComponent(Self.uvExecutable)
         if FileManager.default.isExecutableFile(atPath: executable.path) { return executable }
         let staging = runtime.appendingPathComponent("Bootstrap/\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)

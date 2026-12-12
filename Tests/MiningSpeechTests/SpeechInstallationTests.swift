@@ -3,6 +3,34 @@ import MiningCore
 @testable import MiningSpeech
 import Testing
 
+@Test func cancellingOneInstallDoesNotCancelTheNextOnTheSameInstaller() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let directories = SpeechDirectories(directory: root)
+    let installer = SpeechModelInstaller()
+    // Stub both executables and the installed weights. A retry should finish entirely offline.
+    let runtime = directories.runtimeDirectory
+    let model = TranscriptionModel.cohereTranscribe2
+    let python = "Environments/\(model.rawValue)/.venv/bin/python"
+    for path in [SpeechModelInstaller.uvExecutable, python] {
+        let executable = runtime.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: executable, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        try #require(FileManager.default.isExecutableFile(atPath: executable.path))
+    }
+    let manifest: [String: Any] = ["protocol": 1, "environments": [model.rawValue: python],
+                                   "models": [model.rawValue: ["path": "weights.gguf", "revision": "rev"]]]
+    try JSONSerialization.data(withJSONObject: manifest).write(to: runtime.appendingPathComponent("manifest.json"))
+    try FileManager.default.createDirectory(at: directories.modelsDirectory, withIntermediateDirectories: true)
+    try Data([1]).write(to: directories.modelsDirectory.appendingPathComponent("weights.gguf"))
+    let cancelled = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        try await installer.install(model, in: directories) { _ in }
+    }
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    try await installer.install(model, in: directories) { _ in }
+}
+
 @Test(arguments: [false, true]) func cancellingADownloadStopsTheInstallerProcessPromptly(ignoresTermination: Bool) async throws {
     let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: log) }
