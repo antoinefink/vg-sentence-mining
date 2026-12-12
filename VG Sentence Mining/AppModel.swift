@@ -536,7 +536,7 @@ import ScreenCaptureKit
         do {
             wordPlayer?.stop()
             let url = try media.audioClip(start: selected.start, end: selected.end + 0.3, preRoll: 0.2)
-            player = try AVAudioPlayer(contentsOf: url)
+            player = try AVAudioPlayer(data: Data(contentsOf: url))
             player?.play()
         } catch { self.error = error.localizedDescription }
     }
@@ -638,6 +638,7 @@ import ScreenCaptureKit
         Task { [explanation] in
             defer { sending = false }
             do {
+                guard rows.contains(where: { $0.id == selected.id }) else { return }
                 guard selected.expiresAt > Date() else { throw MiningError.message("This sentence has expired.") }
                 let screenshot = try frame.map { frame in
                     guard frame.expiresAt > Date() else { throw MiningError.message("The selected frame expired. Choose another frame.") }

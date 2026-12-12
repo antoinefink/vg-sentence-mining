@@ -12,10 +12,10 @@ public struct Screenshot: Identifiable {
 /// Owns only this app's temporary captures. Exported media belongs to the receiving collection.
 @MainActor public final class SessionMedia {
     private struct AudioChunk {
-        let start: Double
+        let start: Int
         let count: Int
         let url: URL
-        var end: Double { start + Double(count) / 16000 }
+        var end: Int { start + count }
     }
     public private(set) var screenshots: [Screenshot] = []
     private var lastScreenshotData: Data?
@@ -63,16 +63,37 @@ public struct Screenshot: Identifiable {
             bundleIdentifier: bundleIdentifier
         )
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        for old in try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil) {
-            try FileManager.default.removeItem(at: old)
+        for old in try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
+            where UUID(uuidString: old.lastPathComponent) != nil {
+            try Self.removeIfPresent(old)
         }
         root = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try ensureDirectory()
+    }
+
+    private func ensureDirectory() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+
+    private static func removeIfPresent(_ url: URL) throws {
+        do { try FileManager.default.removeItem(at: url) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { return }
+    }
+
+    private func write(_ data: Data, to url: URL) throws {
+        do { try data.write(to: url, options: .atomic) }
+        catch {
+            // Temporary storage may have been purged while capture was idle.
+            guard !FileManager.default.fileExists(atPath: root.path) else { throw error }
+            try ensureDirectory()
+            try data.write(to: url, options: .atomic)
+        }
     }
 
     public func reset() throws {
+        try ensureDirectory()
         for file in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
-            try FileManager.default.removeItem(at: file)
+            try Self.removeIfPresent(file)
         }
         screenshots.removeAll(); chunks.removeAll(); pending.removeAll(); sampleCount = 0; sessionStart = nil
         lastScreenshotData = nil
@@ -85,33 +106,36 @@ public struct Screenshot: Identifiable {
         // independently expiring name without rewriting identical bytes.
         if let previous = screenshots.last, data == lastScreenshotData {
             do { try FileManager.default.linkItem(at: previous.url, to: url) }
-            catch { try data.write(to: url, options: .atomic) }
+            catch { try write(data, to: url) }
         } else {
-            try data.write(to: url, options: .atomic)
+            try write(data, to: url)
         }
         lastScreenshotData = data
         screenshots.append(Screenshot(date: date, url: url))
     }
 
     public func appendAudio(_ samples: [Float], date: Date) throws {
+        guard !samples.isEmpty else { return }
         if sessionStart == nil { sessionStart = date }
         pending.append(contentsOf: samples)
-        while pending.count >= 16000 {
-            let audio = Array(pending.prefix(16000))
-            try writeChunk(audio)
-            pending.removeFirst(16000)
+        guard pending.count >= 16000 else { return }
+        var written = 0
+        defer { pending.removeFirst(written) }
+        while pending.count - written >= 16000 {
+            try writeChunk(pending[written..<(written + 16000)])
+            written += 16000
         }
     }
 
     public func flush() throws {
-        if !pending.isEmpty { try writeChunk(pending); pending.removeAll() }
+        if !pending.isEmpty { try writeChunk(pending[...]); pending.removeAll() }
     }
 
-    private func writeChunk(_ samples: [Float]) throws {
+    private func writeChunk(_ samples: ArraySlice<Float>) throws {
         let url = root.appendingPathComponent("\(sampleCount).pcm")
         let data = samples.withUnsafeBufferPointer { Data(buffer: $0) }
-        try data.write(to: url, options: .atomic)
-        chunks.append(AudioChunk(start: Double(sampleCount) / 16000, count: samples.count, url: url))
+        try write(data, to: url)
+        chunks.append(AudioChunk(start: sampleCount, count: samples.count, url: url))
         sampleCount += samples.count
     }
 
@@ -120,15 +144,14 @@ public struct Screenshot: Identifiable {
         // next tick without blocking cleanup of the rest of the buffer.
         var firstError: Error?
         func remove(_ url: URL) -> Bool {
-            do { try FileManager.default.removeItem(at: url); return true }
-            catch let error as CocoaError where error.code == .fileNoSuchFile { return true }
+            do { try Self.removeIfPresent(url); return true }
             catch { firstError = firstError ?? error; return false }
         }
         if let latest = screenshots.last, latest.expiresAt <= now { lastScreenshotData = nil }
         screenshots.removeAll { $0.expiresAt <= now && remove($0.url) }
         if let sessionStart {
             let seconds = now.timeIntervalSince(sessionStart) - 1800
-            chunks.removeAll { $0.end <= seconds && remove($0.url) }
+            chunks.removeAll { Double($0.end) / 16000 <= seconds && remove($0.url) }
             if Double(sampleCount + pending.count) / 16000 <= seconds {
                 sampleCount += pending.count
                 pending.removeAll()
@@ -139,7 +162,9 @@ public struct Screenshot: Identifiable {
     }
 
     public func nearbyScreenshots(at date: Date) -> [Screenshot] {
-        screenshots.filter { abs($0.date.timeIntervalSince(date)) <= 4 }.sorted { $0.date < $1.date }
+        screenshots.filter {
+            abs($0.date.timeIntervalSince(date)) <= 4 && FileManager.default.isReadableFile(atPath: $0.url.path)
+        }.sorted { $0.date < $1.date }
     }
 
     public func audioClip(start: Double, end: Double, preRoll: Double = 0, now: Date = Date()) throws -> URL {
@@ -152,24 +177,41 @@ public struct Screenshot: Identifiable {
         guard start < availableEnd, upper > lower else {
             throw MiningError.message("The audio clip is no longer available.")
         }
-        var samples: [Float] = []
-        func append(_ floats: [Float], at offset: Double) {
-            let from = max(0, Int(((lower - offset) * 16000).rounded()))
-            let to = min(floats.count, Int(((upper - offset) * 16000).rounded()))
-            if from < to { samples.append(contentsOf: floats[from..<to]) }
-        }
-        for chunk in chunks where chunk.end > lower && chunk.start < upper {
-            let data = try Data(contentsOf: chunk.url)
-            append(data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }, at: chunk.start)
-        }
-        let pendingStart = Double(sampleCount) / 16000
-        if !pending.isEmpty, pendingStart < upper { append(pending, at: pendingStart) }
-        guard !samples.isEmpty else { throw MiningError.message("The audio clip is no longer available.") }
+        let first = Int((lower * 16000).rounded())
+        let limit = Int((upper * 16000).rounded())
         let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))!
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        samples.withUnsafeBufferPointer { source in buffer.floatChannelData![0].update(from: source.baseAddress!, count: samples.count) }
+        guard let length = AVAudioFrameCount(exactly: limit - first), length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: length),
+              let channel = buffer.floatChannelData?[0] else {
+            throw MiningError.message("The audio clip is no longer available.")
+        }
+        buffer.frameLength = length
+        let damaged = MiningError.message("Part of this sentence’s audio is missing or damaged. Choose another sentence.")
+        let stride = MemoryLayout<Float>.stride
+        var cursor = first
+        // Copy directly into the final buffer. Never join audio across a lost
+        // chunk or silently move the remaining words earlier in the clip.
+        for chunk in chunks where chunk.end > first && chunk.start < limit {
+            guard cursor >= chunk.start else { throw damaged }
+            let data: Data
+            do { data = try Data(contentsOf: chunk.url) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { throw damaged }
+            guard data.count == chunk.count * stride else { throw damaged }
+            let end = min(limit, chunk.end)
+            let range = ((cursor - chunk.start) * stride)..<((end - chunk.start) * stride)
+            let destination = UnsafeMutableRawBufferPointer(start: channel.advanced(by: cursor - first), count: range.count)
+            data.copyBytes(to: destination, from: range)
+            cursor = end
+        }
+        if cursor < limit {
+            guard cursor >= sampleCount, limit <= sampleCount + pending.count else { throw damaged }
+            pending.withUnsafeBufferPointer { source in
+                channel.advanced(by: cursor - first).update(from: source.baseAddress!.advanced(by: cursor - sampleCount),
+                                                          count: limit - cursor)
+            }
+        }
         let url = root.appendingPathComponent("preview.wav")
+        try ensureDirectory()
         let output = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false])
         try output.write(from: buffer)
         previewExpiresAt = sessionStart.addingTimeInterval(lower + 1800)
@@ -178,7 +220,7 @@ public struct Screenshot: Identifiable {
 
     public func clearPreview() throws {
         let url = root.appendingPathComponent("preview.wav")
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        try Self.removeIfPresent(url)
         previewExpiresAt = nil
     }
 }

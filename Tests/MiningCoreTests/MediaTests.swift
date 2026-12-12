@@ -57,6 +57,83 @@ import Testing
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [frames[3].url.lastPathComponent])
 }
 
+@Test @MainActor func mediaResetRecoversAfterTemporaryStorageIsPurged() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-purge-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = try SessionMedia(bufferDirectory: directory)
+    let start = Date()
+    try media.addScreenshot(Data([1]), date: start)
+    try media.appendAudio([0.25], date: start)
+    try FileManager.default.removeItem(at: directory)
+    try media.reset()
+    #expect(media.sessionStart == nil && media.screenshots.isEmpty)
+    try media.addScreenshot(Data([2]), date: start)
+    let root = try #require(media.screenshots.first?.url.deletingLastPathComponent())
+    let attributes = try FileManager.default.attributesOfItem(atPath: root.path)
+    #expect(attributes[.posixPermissions] as? Int == 0o700)
+    try media.appendAudio([-0.25, 0.1], date: start)
+    try media.flush()
+    let clip = try media.audioClip(start: 0, end: 1)
+    #expect(try AVAudioFile(forReading: clip).length == 2)
+    try FileManager.default.removeItem(at: clip)
+    try media.clearPreview()
+}
+
+@Test @MainActor func aDamagedChunkCannotSilentlyShiftFollowingAudio() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-damaged-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = try SessionMedia(bufferDirectory: directory)
+    let date = Date()
+    try media.appendAudio(Array(repeating: 0.1, count: 32_000), date: date)
+    let clip = try media.audioClip(start: 0, end: 2)
+    let first = clip.deletingLastPathComponent().appendingPathComponent("0.pcm")
+    for size in [0, 4_000, 63_999, 64_001] {
+        try Data(repeating: 0, count: size).write(to: first)
+        #expect(throws: MiningError.self) { try media.audioClip(start: 0, end: 2) }
+    }
+    try FileManager.default.removeItem(at: first)
+    #expect(throws: MiningError.self) { try media.audioClip(start: 0, end: 2) }
+    let good = try media.audioClip(start: 1, end: 2)
+    #expect(try AVAudioFile(forReading: good).length == 16_000)
+}
+
+@Test @MainActor func aPurgedSessionCanCaptureNewMediaWithoutReusingOldSamples() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-resume-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = try SessionMedia(bufferDirectory: directory)
+    let date = Date()
+    try media.appendAudio(Array(repeating: 0.1, count: 16_000), date: date)
+    try media.addScreenshot(Data([1]), date: date)
+    try FileManager.default.removeItem(at: directory)
+    try media.addScreenshot(Data([1]), date: date.addingTimeInterval(1))
+    let frame = try #require(media.screenshots.last)
+    #expect(try Data(contentsOf: frame.url) == Data([1]))
+    #expect(media.nearbyScreenshots(at: date).map(\.id) == [frame.id])
+    try media.appendAudio(Array(repeating: 0.2, count: 16_000), date: date.addingTimeInterval(1))
+    #expect(throws: MiningError.self) { try media.audioClip(start: 0, end: 2) }
+    let good = try media.audioClip(start: 1, end: 2)
+    #expect(try AVAudioFile(forReading: good).length == 16_000)
+}
+
+@Test @MainActor func clipCopiesExactSamplesThroughPartialWritesAndALiveTail() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-slices-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = try SessionMedia(bufferDirectory: directory)
+    let date = Date()
+    let signal = (0..<51_003).map { Float(($0 % 97) - 48) / 64 }
+    for (offset, batch) in [(0, 3), (3, 48_001), (48_004, 2_999)] {
+        try media.appendAudio(Array(signal[offset..<(offset + batch)]), date: date)
+        if offset == 0 { try media.flush() }
+    }
+    for (first, limit) in [(0, 1), (2, 4), (2, 50_021), (32_004, 48_003), (48_004, signal.count)] {
+        let clip = try media.audioClip(start: Double(first) / 16000, end: Double(limit) / 16000)
+        let decoded = try AudioFixture.read(Data(contentsOf: clip))
+        let channel = try #require(decoded.channels.first)
+        #expect(channel.count == limit - first)
+        #expect(zip(channel, signal[first..<limit]).allSatisfy { abs($0 - $1) < 0.001 })
+    }
+}
+
 @Test @MainActor func livePreviewReadsPendingSamplesWithoutExtraChunks() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-clip-\(UUID())")
     defer { try? FileManager.default.removeItem(at: directory) }
