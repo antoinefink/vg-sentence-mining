@@ -105,10 +105,17 @@ final class SpeechWorker: @unchecked Sendable {
             if let error = reply.error { throw MiningError.message(error) }
             guard let words = reply.words else { throw MiningError.message("The speech runtime returned no word timings.") }
             let duration = Double(audio.count) / 16000
-            guard words.allSatisfy({ !$0.text.isEmpty && $0.start.isFinite && $0.end.isFinite && $0.start >= 0 && $0.end > $0.start && $0.end <= duration + 0.001 }) else {
-                throw MiningError.message("The speech runtime returned invalid word timings. See \(self.logURL.path).")
+            var previousStart = 0.0
+            return try words.map { word in
+                let end = min(duration, word.end)
+                guard !word.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      word.start.isFinite, word.end.isFinite, word.start >= previousStart,
+                      end > word.start, word.end <= duration + 0.001 else {
+                    throw MiningError.message("The speech runtime returned invalid word timings. See \(self.logURL.path).")
+                }
+                previousStart = word.start
+                return SpokenWord(text: word.text, start: word.start, end: end)
             }
-            return words.map { SpokenWord(text: $0.text, start: $0.start, end: min(duration, $0.end)) }
         }
     }
 
@@ -164,15 +171,19 @@ final class SpeechWorker: @unchecked Sendable {
     }
 
     private func readReply() throws -> Reply {
+        var scanned = 0
         while true {
-            if let newline = pending.firstIndex(of: 10) {
+            let newline = pending.dropFirst(scanned).firstIndex(of: 10)
+            let length = (newline ?? pending.endIndex) - pending.startIndex
+            guard length <= 8 * 1024 * 1024 else {
+                throw MiningError.message("The speech runtime response exceeded its size limit.")
+            }
+            if let newline {
                 let line = pending[..<newline]
                 pending.removeSubrange(...newline)
                 return try JSONDecoder().decode(Reply.self, from: line)
             }
-            guard pending.count < 8 * 1024 * 1024 else {
-                throw MiningError.message("The speech runtime response exceeded its size limit.")
-            }
+            scanned = pending.count
             let chunk = try SpeechProcess.read(from: output.fileHandleForReading, process: process, cancelled: isStopped)
             guard !chunk.isEmpty else {
                 throw MiningError.message("The local speech runtime stopped or timed out. Reload the models; see \(logURL.path).")

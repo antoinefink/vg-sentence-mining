@@ -129,20 +129,55 @@ private func fakeWorker(runtime: URL, model: TranscriptionModel = .parakeetUltra
     IFS= read -r line
     printf '%s\n' "$line" > "${0%/.venv/bin/python}/request.json"
     id=$(printf '%s\n' "$line" | /usr/bin/sed -E 's/.*"id":"([^"]+)".*/\1/')
-    printf '{"id":"%s","words":[]}\n' "$id"
+    printf '{"id":"%s","words":[{"text":"A","start":0.05,"end":0.1005},{"text":"B","start":0.05,"end":0.075}]}\n' "$id"
     """#)
     let glossary = (1...500).map { "Term \($0)" }
     let audio = Array(repeating: Float(0.99999994), count: 1_600)
     try await worker.start()
     let words = try await worker.transcribe(audio, language: .german, glossary: glossary)
     await worker.shutdown()
-    #expect(words.isEmpty)
+    #expect(words == [.init(text: "A", start: 0.05, end: 0.1), .init(text: "B", start: 0.05, end: 0.075)])
     let data = try Data(contentsOf: runtime.appendingPathComponent("request.json"))
     let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     let encoded = try #require(json["audio"] as? String)
     #expect(Data(base64Encoded: encoded) == audio.withUnsafeBytes { Data($0) })
     #expect(json["glossary"] as? [String] == Array(glossary.prefix(32)))
     #expect(!String(decoding: data, as: UTF8.self).contains("\\/"))
+}
+
+@Test(arguments: [
+    #"[{"text":"Ende","start":1.0005,"end":1.0009}]"#,
+    #"[{"text":"   ","start":0.0,"end":0.1}]"#,
+    #"[{"text":"a","start":0.5,"end":0.7},{"text":"b","start":0.4,"end":0.8}]"#
+])
+func workerRejectsInvalidTimingsBeforeClippingTheLastWord(reply: String) async throws {
+    let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: runtime) }
+    let worker = try fakeWorker(runtime: runtime, script: #"""
+    printf '%s\n' '{"kind":"ready","protocol":1,"model":"parakeet-ultra","glossarySupported":false}'
+    IFS= read -r line
+    id=$(printf '%s\n' "$line" | /usr/bin/sed -E 's/.*"id":"([^"]+)".*/\1/')
+    printf '{"id":"%s","words":%s}\n' "$id" '\#(reply)'
+    """#)
+    try await worker.start()
+    let error = await #expect(throws: MiningError.self) {
+        try await worker.transcribe(Array(repeating: 0.1, count: 16_000), language: .german, glossary: [])
+    }
+    #expect(error?.localizedDescription.contains("invalid word timings") == true)
+    await worker.shutdown()
+}
+
+@Test func workerChecksTheReplySizeEvenWhenTheLastChunkIncludesANewline() async throws {
+    let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: runtime) }
+    let worker = try fakeWorker(runtime: runtime, script: #"""
+    printf '%8388580s' ''
+    /bin/sleep 0.1
+    printf '%s\n' '{"kind":"ready","protocol":1,"model":"parakeet-ultra","glossarySupported":false}'
+    """#)
+    let error = await #expect(throws: MiningError.self) { try await worker.start() }
+    #expect(error?.localizedDescription.contains("size limit") == true)
+    await worker.shutdown()
 }
 
 @Test func missingModelsFolderReportsTheConfiguredFolderProblem() async {
