@@ -134,7 +134,8 @@ struct ContentView: View {
                                 Text(row.speaker.map { "Speaker \($0 + 1)" } ?? "Speaker unknown")
                             }.font(.caption).foregroundStyle(.secondary)
                             WordFlowLayout(spacing: 3) {
-                                ForEach(Array(row.words.enumerated()), id: \.offset) { _, word in
+                                ForEach(row.words.indices, id: \.self) { index in
+                                    let word = row.words[index]
                                     let label = Text(word.text).font(.body).padding(2)
                                     if let term = word.selectionText {
                                         Button {
@@ -155,10 +156,42 @@ struct ContentView: View {
                     }
                 }
                 .listStyle(.inset)
-                .onChange(of: model.rows.last?.end) {
+                .onScrollGeometryChange(for: TranscriptViewport.self) { geometry in
+                    TranscriptViewport(geometry)
+                } action: { old, new in
+                    // Some keyboard and scrollbar movements have no drag phase.
+                    if let follow = new.followChange(from: old), follow != followingLive { followingLive = follow }
+                }
+                .onScrollPhaseChange { old, phase, context in
+                    if phase == .interacting {
+                        followingLive = false
+                    } else if phase == .idle, old == .interacting || old == .decelerating,
+                              TranscriptViewport(context.geometry).atBottom {
+                        followingLive = true
+                    }
+                }
+                .onChange(of: model.rows.last, initial: true) {
                     if followingLive, let id = model.rows.last?.id { scroll.scrollTo(id, anchor: .bottom) }
                 }
             }
+        }
+    }
+
+    private struct TranscriptViewport: Equatable {
+        let visible: CGRect
+        let height: CGFloat
+        var atBottom: Bool { visible.maxY >= height - 2 }
+
+        init(_ geometry: ScrollGeometry) {
+            visible = geometry.visibleRect
+            height = geometry.contentSize.height
+        }
+
+        func followChange(from old: Self) -> Bool? {
+            guard height == old.height, visible.size == old.visible.size else { return nil }
+            if !atBottom && visible.minY < old.visible.minY { return false }
+            if atBottom && !old.atBottom && visible.minY > old.visible.minY { return true }
+            return nil
         }
     }
 }
@@ -330,20 +363,49 @@ private struct WordInspector: View {
 
 struct WordFlowLayout: Layout {
     var spacing: CGFloat
-    private func arrange(_ subviews: Subviews, width: CGFloat) -> (CGSize, [CGPoint]) {
-        var positions: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
-            positions.append(CGPoint(x: x, y: y))
-            x += size.width + spacing; rowHeight = max(rowHeight, size.height)
-        }
-        return (CGSize(width: width, height: y + rowHeight), positions)
+
+    struct Cache {
+        let sizes: [CGSize]
+        var spacing: CGFloat?
+        var size = CGSize.zero
+        var placements: [(point: CGPoint, proposal: ProposedViewSize)] = []
     }
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { arrange(subviews, width: proposal.width ?? 400).0 }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let positions = arrange(subviews, width: bounds.width).1
-        for (index, view) in subviews.enumerated() { view.place(at: CGPoint(x: bounds.minX + positions[index].x, y: bounds.minY + positions[index].y), proposal: .unspecified) }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) })
+    }
+
+    private func arrange(_ subviews: Subviews, width proposed: CGFloat, cache: inout Cache) {
+        // SwiftUI can ask for the maximum size before proposing a finite width.
+        let width = proposed.isFinite ? max(0, proposed) : cache.sizes.enumerated().reduce(CGFloat.zero) {
+            $0 + ($1.offset == 0 ? 0 : spacing) + $1.element.width
+        }
+        guard cache.size.width != width || cache.spacing != spacing else { return }
+        cache.spacing = spacing
+        cache.placements.removeAll(keepingCapacity: true)
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+        for (index, ideal) in cache.sizes.enumerated() {
+            let constrained = width > 0 && ideal.width > width
+            let proposal = constrained ? ProposedViewSize(width: width, height: nil) : .unspecified
+            let size = constrained ? subviews[index].sizeThatFits(proposal) : ideal
+            if x > 0 && x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            cache.placements.append((CGPoint(x: x, y: y), proposal))
+            x = x + size.width + spacing; rowHeight = max(rowHeight, size.height)
+        }
+        cache.size = CGSize(width: width, height: y + rowHeight)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        arrange(subviews, width: proposal.width ?? 400, cache: &cache)
+        return cache.size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        arrange(subviews, width: bounds.width, cache: &cache)
+        for (index, view) in subviews.enumerated() {
+            let (point, proposal) = cache.placements[index]
+            view.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: proposal)
+        }
     }
 }
 
