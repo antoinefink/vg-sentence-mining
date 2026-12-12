@@ -4,7 +4,7 @@ VG Sentence Mining makes it easy to sentence mine from video games on macOS. It 
 
 ![VG Sentence Mining showing a game dialogue transcript and the card preview for Meguri](design/app-screenshot.png)
 
-# Installation
+## Installation
 
 This application is heavily tailored to what I personally use. If you wish to use it, I suggest you point a coding agent such as Codex or Claude Code at this repository and have it install the application for you.
 
