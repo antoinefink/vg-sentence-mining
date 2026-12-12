@@ -3,6 +3,32 @@ import Foundation
 import Testing
 @testable import MiningCore
 
+@Test(arguments: [false, true]) func dialogueFromEitherStereoChannelSurvivesMonoCapture(interleaved: Bool) throws {
+    let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: interleaved))
+    func tone(left: Float, right: Float) throws -> [Float] {
+        let input = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+        input.frameLength = 480
+        let channels = try #require(input.floatChannelData)
+        for i in 0..<480 {
+            let sample = Float(0.25 * sin(2 * .pi * 500 * Double(i) / 48_000))
+            channels[0][i * input.stride] = left * sample
+            channels[1][i * input.stride] = right * sample
+        }
+        let converter = try CaptureAudioResampler(inputFormat: format)
+        let samples = try converter.convert(input) + converter.finish()
+        #expect(samples.count == 160)
+        #expect(try converter.finish().isEmpty)
+        return samples
+    }
+
+    let left = try tone(left: 1, right: 0), right = try tone(left: 0, right: 1)
+    let centered = try tone(left: 1, right: 1)
+    #expect(left.count == right.count && right.count == centered.count)
+    #expect(try #require(right.map(abs).max()) > 0.1)
+    #expect(zip(left, right).allSatisfy { abs($0 - $1) < 0.00001 })
+    #expect(zip(left, centered).allSatisfy { abs($0 * 2 - $1) < 0.00001 })
+}
+
 @Test(arguments: [false, true]) func captureResamplingPreservesTheWaveformAcrossPacketSizes(interleaved: Bool) throws {
     let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: interleaved))
     let unevenSizes = Array(repeating: [480, 4921, 4097, 102, 4800], count: 20).flatMap { $0 }
@@ -32,11 +58,13 @@ import Testing
             samples.append(contentsOf: try resampler.convert(packet))
             start += size
         }
+        samples.append(contentsOf: try resampler.finish())
         return samples
     }
 
     let reference = try resample(Array(repeating: 480, count: totalFrames / 480))
     let uneven = try resample(unevenSizes)
+    #expect(reference.count == totalFrames / 3)
     #expect(uneven.count == reference.count)
     let peakDifference = zip(uneven, reference).reduce(Float.zero) { max($0, abs($1.0 - $1.1)) }
     #expect(peakDifference < 0.00001)

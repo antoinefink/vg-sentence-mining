@@ -2,6 +2,8 @@ import Foundation
 
 /// Aligns 16 kHz PCM with packet timestamps without moving the session origin.
 public struct CaptureAudioTimeline: Sendable {
+    public static let jitterTolerance: TimeInterval = 0.06
+
     public struct Adjustment: Sendable {
         public let silenceSamples: Int
         public let trimmedSamples: Int
@@ -24,8 +26,8 @@ public struct CaptureAudioTimeline: Sendable {
         guard offset.isFinite, abs(offset) <= 10 else {
             throw MiningError.message("The audio capture clock jumped \(String(format: "%.3f", offset)) seconds. Start a new capture to restore alignment.")
         }
-        let silence = offset > 0.06 ? Int((offset * Double(sampleRate)).rounded()) : 0
-        let trim = offset < -0.06 ? min(packetSamples, Int((-offset * Double(sampleRate)).rounded())) : 0
+        let silence = offset > Self.jitterTolerance ? Int((offset * Double(sampleRate)).rounded()) : 0
+        let trim = offset < -Self.jitterTolerance ? min(packetSamples, Int((-offset * Double(sampleRate)).rounded())) : 0
         let adjustment = Adjustment(silenceSamples: silence, trimmedSamples: trim, offset: offset, expectedSample: sampleCount)
         if packetSamples > 0 {
             sessionStart = origin

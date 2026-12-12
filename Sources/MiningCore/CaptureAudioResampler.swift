@@ -4,6 +4,8 @@ import AVFoundation
 public final class CaptureAudioResampler {
     private let converter: AVAudioConverter
     private var scratch: AVAudioPCMBuffer?
+    private var outputBuffer: AVAudioPCMBuffer?
+    private var finished = false
 
     public let inputFormat: AVAudioFormat
 
@@ -12,17 +14,36 @@ public final class CaptureAudioResampler {
         guard let converter = AVAudioConverter(from: inputFormat, to: target) else {
             throw MiningError.message("Cannot convert the game's audio format.")
         }
+        // The default stereo-to-mono channel map only keeps the left channel.
+        converter.downmix = inputFormat.channelCount > 1
         self.inputFormat = inputFormat
         self.converter = converter
     }
 
     public func convert(_ input: AVAudioPCMBuffer) throws -> [Float] {
         guard input.frameLength > 0 else { return [] }
+        guard !finished, input.format == inputFormat else {
+            throw MiningError.message("Cannot prepare the game's audio for conversion.")
+        }
+        return try render(input)
+    }
+
+    /// Drain delayed samples once, before a discontinuity, format change or stop.
+    public func finish() throws -> [Float] {
+        guard !finished else { return [] }
+        finished = true
+        guard outputBuffer != nil else { return [] }
+        return try render(nil)
+    }
+
+    private func render(_ input: AVAudioPCMBuffer?) throws -> [Float] {
         let outputFormat = converter.outputFormat
-        let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * outputFormat.sampleRate / inputFormat.sampleRate)) + 32
-        guard input.format == inputFormat,
-              let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity),
-              let channel = output.floatChannelData?[0] else {
+        let frameCount = input?.frameLength ?? 0
+        let capacity = AVAudioFrameCount(ceil(Double(frameCount) * outputFormat.sampleRate / inputFormat.sampleRate)) + 32
+        if (outputBuffer?.frameCapacity ?? 0) < capacity {
+            outputBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity)
+        }
+        guard let output = outputBuffer, let channel = output.floatChannelData?[0] else {
             throw MiningError.message("Cannot prepare the game's audio for conversion.")
         }
 
@@ -31,7 +52,9 @@ public final class CaptureAudioResampler {
         var conversionError: NSError?
         var result: AVAudioConverterOutputStatus
         repeat {
+            output.frameLength = 0
             result = converter.convert(to: output, error: &conversionError) { requested, status in
+                guard let input else { status.pointee = .endOfStream; return nil }
                 let count = min(requested, input.frameLength - consumed)
                 guard count > 0, let part = self.inputFrames(input, offset: consumed, count: count) else {
                     status.pointee = .noDataNow
@@ -48,7 +71,7 @@ public final class CaptureAudioResampler {
             samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
         } while result == .haveData
 
-        guard consumed == input.frameLength else {
+        guard consumed == frameCount else {
             throw MiningError.message("Audio conversion did not consume the full capture packet.")
         }
         return samples

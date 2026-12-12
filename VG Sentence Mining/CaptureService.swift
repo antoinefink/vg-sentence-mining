@@ -59,6 +59,7 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     private let context = CIContext()
     private let logger = Logger(subsystem: "io.antoine.vg-sentence-mining", category: "Capture")
     private var resampler: CaptureAudioResampler?
+    private var lastAudioEnd: Date?
     private var lastScreenshot = -Double.infinity
     private var lastImage: Data?
     private let hostEpoch = Date().timeIntervalSince1970 - CMClockGetTime(CMClockGetHostTimeClock()).seconds
@@ -69,7 +70,11 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func finish(error: Error? = nil) {
         // Keep this output alive until samples queued before stop have drained.
-        queue.async { self.continuation.finish(throwing: error) }
+        queue.async {
+            do { try self.finishAudio() }
+            catch let drainError { self.continuation.finish(throwing: error ?? drainError); return }
+            self.continuation.finish(throwing: error)
+        }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -83,7 +88,7 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         let date = Date(timeIntervalSince1970: hostEpoch + buffer.presentationTimeStamp.seconds)
         do {
             if type == .audio {
-                let samples = try audioSamples(buffer)
+                let samples = try audioSamples(buffer, date: date)
                 if !samples.isEmpty { yield(.audio(AudioPacket(samples: samples, date: date))) }
             } else if type == .screen {
                 guard let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
@@ -116,19 +121,33 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    private func audioSamples(_ buffer: CMSampleBuffer) throws -> [Float] {
-        guard let description = buffer.formatDescription else { return [] }
+    private func finishAudio() throws {
+        guard let resampler, let lastAudioEnd else { return }
+        let samples = try resampler.finish()
+        if !samples.isEmpty {
+            let date = lastAudioEnd.addingTimeInterval(-Double(samples.count) / 16000)
+            yield(.audio(AudioPacket(samples: samples, date: date)))
+        }
+    }
+
+    private func audioSamples(_ buffer: CMSampleBuffer, date: Date) throws -> [Float] {
+        guard buffer.numSamples > 0, let description = buffer.formatDescription else { return [] }
         let format = AVAudioFormat(cmAudioFormatDescription: description)
-        if resampler?.inputFormat != format {
+        // Keep converter latency on the original side of a gap or overlap.
+        let offset = lastAudioEnd.map { date.timeIntervalSince($0) } ?? 0
+        if resampler?.inputFormat != format || abs(offset) > CaptureAudioTimeline.jitterTolerance {
+            try finishAudio()
             logger.notice("Capture audio format: input_rate=\(format.sampleRate, privacy: .public), channels=\(format.channelCount, privacy: .public), input_frames=\(buffer.numSamples, privacy: .public), presentation_time=\(buffer.presentationTimeStamp.seconds, privacy: .public), output_rate=16000")
             resampler = try CaptureAudioResampler(inputFormat: format)
         }
         guard let resampler else { throw MiningError.message("Cannot convert the game's audio format.") }
-        return try buffer.withAudioBufferList { list, _ in
+        let samples = try buffer.withAudioBufferList { list, _ in
             guard let input = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: list.unsafePointer) else {
                 throw MiningError.message("Cannot read the game's captured audio samples.")
             }
             return try resampler.convert(input)
         }
+        lastAudioEnd = date.addingTimeInterval(Double(buffer.numSamples) / format.sampleRate)
+        return samples
     }
 }
