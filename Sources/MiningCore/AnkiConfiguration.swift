@@ -5,7 +5,7 @@ public enum AnkiFieldRole: String, CaseIterable, Codable, Sendable {
 
     public var title: String {
         switch self {
-        case .word: "Selected word"
+        case .word: "Card term"
         case .dictionaryForm: "Dictionary form"
         case .definition: "English definition"
         case .sentence: "Original sentence"
@@ -91,6 +91,20 @@ public struct AnkiPreferences: Codable, Equatable, Sendable {
 public enum CardDestination: Sendable {
     case anki(AnkiNoteConfiguration)
     case meguri
+
+    public enum ReceiptKey: Hashable, Sendable {
+        case anki(word: String, profile: String, deck: String, noteType: String)
+        case meguri(word: String)
+    }
+
+    /// Editing the field mapping does not create a new destination.
+    public func receiptKey(for word: String) -> ReceiptKey {
+        switch self {
+        case .anki(let target):
+            .anki(word: word, profile: target.profileName, deck: target.deckName, noteType: target.noteTypeName)
+        case .meguri: .meguri(word: word)
+        }
+    }
 
     private func includes(_ role: AnkiFieldRole) -> Bool {
         switch self {

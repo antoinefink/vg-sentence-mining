@@ -60,7 +60,6 @@ import ScreenCaptureKit
             guard selected != nil,
                   LearningTarget.resolve(selectedText: selectedWord, dictionaryForm: oldValue) != learningWord else { return }
             resetWordPronunciation()
-            updateExportStatus()
             if hasReplicateToken { generatePronunciation() }
         }
     }
@@ -70,7 +69,6 @@ import ScreenCaptureKit
     @Published var frameIndex = 0
     @Published var translating = false
     @Published var sending = false
-    @Published var exportStatus: String?
     @Published private(set) var wordAudio: Data?
     @Published private(set) var synthesizing = false
     @Published private(set) var hasReplicateToken = false
@@ -120,7 +118,7 @@ import ScreenCaptureKit
     private var audioTimeline = CaptureAudioTimeline()
     private let captureLogger = Logger(subsystem: "io.antoine.vg-sentence-mining", category: "Capture")
     private var recognitionRunning = false
-    private var sentWords: [UUID: Set<String>] = [:]
+    @Published private var sentCards: [UUID: [CardDestination.ReceiptKey: Int64]] = [:]
     private var ankiPreferences: AnkiPreferences = {
         guard let data = UserDefaults.standard.data(forKey: "ankiExportConfigurations"), let settings = try? JSONDecoder().decode(AnkiPreferences.self, from: data) else { return AnkiPreferences() }
         return settings
@@ -174,6 +172,11 @@ import ScreenCaptureKit
     }
     private var explanation: WordExplanation {
         WordExplanation(dictionaryForm: dictionaryForm, definition: definition, sentenceTranslation: sentenceTranslation)
+    }
+    var exportStatus: String? {
+        guard let selected, let receipts = sentCards[selected.id], let word = learningWord,
+              let destination, let catalog = ankiCatalog, let note = receipts[destination.receiptKey(for: word)] else { return nil }
+        return "Sent to \(catalog.appName) · note \(note)"
     }
     var canSend: Bool {
         guard let selected, selected.expiresAt > Date(), hasCurrentWordAudio, !translating, !sending,
@@ -376,7 +379,7 @@ import ScreenCaptureKit
             var recognitionError: Error?
             do {
                 try media.reset()
-                assembler = TranscriptAssembler(); rows.removeAll(); sentWords.removeAll()
+                assembler = TranscriptAssembler(); rows.removeAll(); sentCards.removeAll()
                 audioTimeline = CaptureAudioTimeline(); captureRecoveryNotice = nil
                 await speech.start(language: language)
                 recording = true
@@ -480,7 +483,7 @@ import ScreenCaptureKit
 
     private func updateTranscript(at date: Date, appended: Bool = false) {
         let expired = assembler.expire(now: date)
-        for id in expired { sentWords[id] = nil }
+        for id in expired where sentCards[id] != nil { sentCards[id] = nil }
         if appended || !expired.isEmpty { rows = assembler.rows }
     }
 
@@ -499,7 +502,6 @@ import ScreenCaptureKit
         selectedToken = word
         sentence = row.text
         loadFrames(for: row)
-        updateExportStatus()
         explainSelection()
     }
 
@@ -535,12 +537,6 @@ import ScreenCaptureKit
                 if sentenceTranslation == initialTranslation { sentenceTranslation = result.sentenceTranslation }
             } catch { if translationID == id { self.error = error.localizedDescription } }
         }
-    }
-
-    private func updateExportStatus() {
-        if let selected, let word = learningWord, sentWords[selected.id]?.contains(word) == true {
-            exportStatus = "Already exported"
-        } else { exportStatus = nil }
     }
 
     private func resetWordPronunciation() {
@@ -651,7 +647,7 @@ import ScreenCaptureKit
     }
 
     func exportCard() {
-        guard canSend, let catalog = ankiCatalog, let destination, let word = learningWord, let selected, let media, let wordAudio else { return }
+        guard canSend, let destination, let word = learningWord, let selected, let media, let wordAudio else { return }
         let frame = destination.needsScreenshot ? chosenFrame : nil
         sending = true
         let text = sentence
@@ -676,8 +672,7 @@ import ScreenCaptureKit
                     noteID = try await client.send(word: word, sentence: text, explanation: explanation, screenshot: screenshot, sentenceAudio: audio, wordAudio: wordAudio, configuration: target)
                 }
                 guard rows.contains(where: { $0.id == selected.id }) else { return }
-                sentWords[selected.id, default: []].insert(word)
-                if self.selected?.id == selected.id, learningWord == word { exportStatus = "Sent to \(catalog.appName) · note \(noteID)" }
+                sentCards[selected.id, default: [:]][destination.receiptKey(for: word)] = noteID
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -781,7 +776,7 @@ import ScreenCaptureKit
         translationID = UUID(); translationTask?.cancel(); translating = false
         resetWordPronunciation()
         player?.stop(); player = nil
-        selected = nil; selectedToken = nil; sentence = ""; dictionaryForm = ""; definition = ""; sentenceTranslation = ""; frames = []; exportStatus = nil
+        selected = nil; selectedToken = nil; sentence = ""; dictionaryForm = ""; definition = ""; sentenceTranslation = ""; frames = []
         do { try media?.clearPreview() } catch { self.error = error.localizedDescription }
     }
 

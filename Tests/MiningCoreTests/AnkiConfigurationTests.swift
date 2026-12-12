@@ -4,6 +4,22 @@ import Testing
 
 private let customMigakuFields = ["Sentence", "Translation", "Target Word", "Definitions", "Screenshot", "Sentence Audio", "Word Audio", "Images", "Example Sentences", "Is Vocabulary Card", "Is Audio Card"]
 
+@Test func noteReceiptsBelongToOneTermAndDestinationEvenAfterSettingsChanges() {
+    let target = AnkiNoteConfiguration(profileName: "A", deckName: "German", noteTypeName: "Basic", mapping: [.word: "Front"])
+    let original = CardDestination.anki(target).receiptKey(for: "Haus")
+    let receipts: [CardDestination.ReceiptKey: Int64] = [original: 42, .meguri(word: "Haus"): 77]
+    #expect(receipts[CardDestination.meguri.receiptKey(for: "Haus")] == 77)
+    #expect(receipts[CardDestination.anki(target).receiptKey(for: "Wort")] == nil)
+    var edited = target
+    edited.mapping[.word] = "Back"
+    #expect(receipts[CardDestination.anki(edited).receiptKey(for: "Haus")] == 42)
+    for key in [\AnkiNoteConfiguration.profileName, \.deckName, \.noteTypeName] {
+        var changed = target
+        changed[keyPath: key] = "Other"
+        #expect(receipts[CardDestination.anki(changed).receiptKey(for: "Haus")] == nil)
+    }
+}
+
 @Test(arguments: GameLanguage.allCases)
 func suggestsExistingMiningDeckAndCustomMigakuType(language: GameLanguage) throws {
     let decks = ["Default", "\(language.name)::Mining"]
