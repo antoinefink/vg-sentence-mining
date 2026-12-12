@@ -3,16 +3,19 @@ import MiningCore
 @testable import MiningSpeech
 import Testing
 
-@Test func cancellingADownloadStopsTheInstallerProcessPromptly() async throws {
+@Test(arguments: [false, true]) func cancellingADownloadStopsTheInstallerProcessPromptly(ignoresTermination: Bool) async throws {
     let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: log) }
     try Data().write(to: log)
     let runner = InstallProcess()
     let (updates, continuation) = AsyncStream<SpeechInstallProgress>.makeStream()
     defer { continuation.finish() }
+    let command = ignoresTermination
+        ? "trap '' TERM; /bin/sleep 5 & printf '%s\\n' '{\"message\":\"started\"}'; wait"
+        : "printf '%s\\n' '{\"message\":\"started\"}'; exec /bin/sleep 30"
     let task = Task {
         try await runner.run(URL(fileURLWithPath: "/bin/sh"),
-                             ["-c", "printf '%s\\n' '{\"message\":\"started\"}'; exec /bin/sleep 30"],
+                             ["-c", command],
                              environment: nil, log: log) { continuation.yield($0) }
     }
     var iterator = updates.makeAsyncIterator()
@@ -25,6 +28,23 @@ import Testing
         Issue.record("Cancellation must stop the installer.")
     } catch { #expect(error is CancellationError) }
     #expect(Date().timeIntervalSince(start) < 3)
+}
+
+@Test func installerDoesNotWaitForInheritedOutputAfterTheChildExits() async throws {
+    let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: log) }
+    try Data().write(to: log)
+    let runner = InstallProcess()
+    let (updates, continuation) = AsyncStream<SpeechInstallProgress>.makeStream()
+    let start = Date()
+    try await runner.run(URL(fileURLWithPath: "/bin/sh"),
+                         ["-c", "/bin/sleep 5 & printf '%s\\n' '{\"message\":\"done\"}'; exit 0"],
+                         environment: nil, log: log) { continuation.yield($0) }
+    continuation.finish()
+    #expect(Date().timeIntervalSince(start) < 3)
+    var iterator = updates.makeAsyncIterator()
+    let update = await iterator.next()
+    #expect(update?.message == "done")
 }
 
 @Test func interruptedInstallationDoesNotReplaceTheWorkingInterpreter() throws {

@@ -58,7 +58,10 @@ final class SpeechWorker: @unchecked Sendable {
         environment["TOKENIZERS_PARALLELISM"] = "false"
         environment["PYTHONUNBUFFERED"] = "1"
         process.environment = environment
-        guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+        do {
+            try SpeechProcess.configureWriter(input.fileHandleForWriting)
+            try SpeechProcess.makeNonblocking(output.fileHandleForReading)
+        } catch {
             throw MiningError.message("Could not configure the local speech connection.")
         }
         process.standardInput = input
@@ -87,7 +90,12 @@ final class SpeechWorker: @unchecked Sendable {
                                   glossary: self.model.supportsGlossary ? glossary : [])
             var encoded = try JSONEncoder().encode(request)
             encoded.append(10)
-            try self.input.fileHandleForWriting.write(contentsOf: encoded)
+            do {
+                try SpeechProcess.write(encoded, to: self.input.fileHandleForWriting, process: self.process,
+                                        cancelled: self.isStopped)
+            } catch {
+                throw MiningError.message("The local speech runtime stopped or timed out. Reload the models; see \(self.logURL.path).")
+            }
             let reply = try self.readReply()
             guard reply.id == request.id else { throw MiningError.message("The speech runtime returned an unexpected response. Reload the models.") }
             if let error = reply.error { throw MiningError.message(error) }
@@ -102,20 +110,29 @@ final class SpeechWorker: @unchecked Sendable {
 
     func shutdown() async {
         stop()
-        await Task.detached { if self.process.isRunning { self.process.waitUntilExit() } }.value
+        await Task.detached {
+            self.io.withLock {
+                try? self.input.fileHandleForWriting.close()
+                try? self.output.fileHandleForReading.close()
+                if self.process.isRunning { self.process.waitUntilExit() }
+            }
+        }.value
     }
 
     private func operation<T: Sendable>(timeout: TimeInterval, _ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return try await Task.detached { try self.perform(timeout: timeout, body) }.value
+            let result = await Task.detached { try self.perform(timeout: timeout, body) }.result
+            try Task.checkCancellation()
+            return try result.get()
         } onCancel: { self.stop() }
     }
 
     private func perform<T>(timeout: TimeInterval, _ body: () throws -> T) throws -> T {
         io.lock()
         defer { io.unlock() }
-        let deadline = DispatchWorkItem { self.stop() }
+        guard !isStopped() else { throw CancellationError() }
+        let deadline = DispatchWorkItem { [weak self] in self?.stop() }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
         defer { deadline.cancel() }
         do { return try body() }
@@ -131,19 +148,15 @@ final class SpeechWorker: @unchecked Sendable {
         try? input.fileHandleForReading.close()
     }
 
+    private func isStopped() -> Bool { lifecycle.withLock { stopped } }
+
     private func stop() {
         lifecycle.lock()
         defer { lifecycle.unlock() }
         guard !stopped else { return }
         stopped = true
-        try? input.fileHandleForWriting.close()
-        if process.isRunning {
-            process.terminate()
-            let pid = process.processIdentifier
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [process] in
-                if process.isRunning, process.processIdentifier == pid { kill(pid, SIGKILL) }
-            }
-        }
+        // Only shutdown closes the descriptors after acquiring the I/O lock.
+        SpeechProcess.terminate(process)
     }
 
     private func readReply() throws -> Reply {
@@ -156,7 +169,7 @@ final class SpeechWorker: @unchecked Sendable {
             guard pending.count < 8 * 1024 * 1024 else {
                 throw MiningError.message("The speech runtime response exceeded its size limit.")
             }
-            let chunk = output.fileHandleForReading.availableData
+            let chunk = try SpeechProcess.read(from: output.fileHandleForReading, process: process, cancelled: isStopped)
             guard !chunk.isEmpty else {
                 throw MiningError.message("The local speech runtime stopped or timed out. Reload the models; see \(logURL.path).")
             }

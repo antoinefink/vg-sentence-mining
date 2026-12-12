@@ -180,12 +180,9 @@ final class InstallProcess: @unchecked Sendable {
 
     func cancel() {
         lock.lock(); defer { lock.unlock() }
+        guard !cancelled else { return }
         cancelled = true
-        guard let process, process.isRunning else { return }
-        process.terminate()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        }
+        if let process { SpeechProcess.terminate(process) }
     }
 
     func run(_ executable: URL, _ arguments: [String], environment: [String: String]?, log: URL,
@@ -196,6 +193,7 @@ final class InstallProcess: @unchecked Sendable {
     private func perform(_ executable: URL, _ arguments: [String], environment: [String: String]?, log: URL,
                          progress: @escaping @Sendable (SpeechInstallProgress) -> Void) throws {
         let process = Process(), output = Pipe()
+        try SpeechProcess.makeNonblocking(output.fileHandleForReading)
         let diagnostics = try FileHandle(forWritingTo: log)
         defer { try? diagnostics.close() }
         try diagnostics.seekToEnd()
@@ -209,20 +207,29 @@ final class InstallProcess: @unchecked Sendable {
         self.lock.unlock()
         try? output.fileHandleForWriting.close()
         var pending = Data()
-        while true {
-            let data = output.fileHandleForReading.availableData
-            if data.isEmpty { break }
-            pending.append(data)
-            while let end = pending.firstIndex(of: 10) {
-                let line = pending[..<end]
-                if let update = try? JSONDecoder().decode(SpeechInstallProgress.self, from: line) { progress(update) }
-                pending.removeSubrange(...end)
+        var readError: Error?
+        do {
+            while true {
+                let data = try SpeechProcess.read(from: output.fileHandleForReading, process: process) {
+                    self.lock.withLock { self.cancelled }
+                }
+                if data.isEmpty { break }
+                pending.append(data)
+                while let end = pending.firstIndex(of: 10) {
+                    let line = pending[..<end]
+                    if let update = try? JSONDecoder().decode(SpeechInstallProgress.self, from: line) { progress(update) }
+                    pending.removeSubrange(...end)
+                }
+                if pending.count > 64 * 1024 { pending.removeAll() }
             }
-            if pending.count > 64 * 1024 { pending.removeAll() }
+        } catch {
+            readError = error
+            SpeechProcess.terminate(process)
         }
         process.waitUntilExit()
         self.lock.lock(); let cancelled = self.cancelled; self.process = nil; self.lock.unlock()
         if cancelled { throw CancellationError() }
+        if let readError { throw readError }
         guard process.terminationStatus == 0 else {
             throw MiningError.message("Installation stopped. Check your internet connection and free disk space, then retry. Details are in SpeechRuntime/Logs/installation.log.")
         }

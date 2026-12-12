@@ -3,22 +3,80 @@ import MiningCore
 @testable import MiningSpeech
 import Testing
 
-@Test func exitedSpeechWorkerReportsAnErrorWithoutCrashingTheApp() async throws {
-    let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: runtime) }
+private func fakeWorker(runtime: URL, model: TranscriptionModel = .parakeetUltra, script: String) throws -> SpeechWorker {
     let bin = runtime.appendingPathComponent(".venv/bin", isDirectory: true)
     try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
     let executable = bin.appendingPathComponent("python")
+    try ("#!/bin/sh\n" + script + "\n").write(to: executable, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    return try SpeechWorker(runtime: runtime, models: runtime.appendingPathComponent("Selected Models", isDirectory: true), model: model)
+}
+
+@Test func workerExitIsDetectedEvenWhenAChildInheritsItsOutput() async throws {
+    let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: runtime) }
+    let worker = try fakeWorker(runtime: runtime, script: "/bin/sleep 5 & exit 1")
+    let start = Date()
+    await #expect(throws: (any Error).self) { try await worker.start() }
+    await worker.shutdown()
+    #expect(Date().timeIntervalSince(start) < 3)
+}
+
+@Test func cancellingALargeRequestDoesNotWaitForAnInheritedInputPipe() async throws {
+    let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: runtime) }
+    let worker = try fakeWorker(runtime: runtime, script: """
+    exec 3<&0
+    (trap '' TERM; exec /bin/sleep 6 <&3) &
+    printf '%s\\n' '{"kind":"ready","protocol":1,"model":"parakeet-ultra","glossarySupported":false}'
+    /bin/dd bs=1 count=1 of="${0%/.venv/bin/python}/started"
+    wait
+    """)
+    try await worker.start()
+    let request = Task {
+        try await worker.transcribe(Array(repeating: 0.1, count: 512000), language: .german, glossary: [])
+    }
+    let marker = runtime.appendingPathComponent("started")
+    for _ in 0..<200 {
+        if (try? Data(contentsOf: marker).count) == 1 { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(try Data(contentsOf: marker).count == 1)
+    let start = Date()
+    request.cancel()
+    await #expect(throws: CancellationError.self) { try await request.value }
+    await worker.shutdown()
+    #expect(Date().timeIntervalSince(start) < 3)
+}
+
+@Test func largeRequestsDetectWorkerExitWhenANonReaderStillHasStdin() async throws {
+    let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: runtime) }
+    let worker = try fakeWorker(runtime: runtime, script: """
+    exec 3<&0
+    /bin/sleep 6 <&3 >/dev/null &
+    printf '%s\\n' '{"kind":"ready","protocol":1,"model":"parakeet-ultra","glossarySupported":false}'
+    /bin/sleep 0.3
+    exit 1
+    """)
+    try await worker.start()
+    let start = Date()
+    await #expect(throws: (any Error).self) {
+        try await worker.transcribe(Array(repeating: 0.1, count: 512000), language: .german, glossary: [])
+    }
+    await worker.shutdown()
+    #expect(Date().timeIntervalSince(start) < 3)
+}
+@Test func exitedSpeechWorkerReportsAnErrorWithoutCrashingTheApp() async throws {
+    let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: runtime) }
     let script = """
-    #!/bin/sh
     printf '%s\\n' "$@" > "${0%/.venv/bin/python}/arguments.txt"
     printf '%s\\n' '{"kind":"ready","protocol":1,"model":"parakeet-ultra","glossarySupported":false}'
     exit 0
     """
-    try script.write(to: executable, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
     let models = runtime.appendingPathComponent("Selected Models", isDirectory: true)
-    let worker = try SpeechWorker(runtime: runtime, models: models, model: .parakeetUltra)
+    let worker = try fakeWorker(runtime: runtime, script: script)
     try await worker.start()
     let arguments = try String(contentsOf: runtime.appendingPathComponent("arguments.txt"), encoding: .utf8)
         .components(separatedBy: "\n")
@@ -29,6 +87,28 @@ import Testing
         try await worker.transcribe(Array(repeating: 0.1, count: 16000), language: .german, glossary: [])
     }
     await worker.shutdown()
+}
+
+@Test func largeRequestsReachAReadingWorkerWithoutTruncation() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data().write(to: file)
+    let sink = try FileHandle(forWritingTo: file)
+    defer { try? sink.close() }
+    let process = Process(), input = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/bin/cat")
+    process.standardInput = input
+    process.standardOutput = sink
+    let writer = input.fileHandleForWriting
+    try SpeechProcess.configureWriter(writer)
+    try process.run()
+    defer { SpeechProcess.terminate(process) }
+    let data = Data((0..<2_750_000).map { i in UInt8(truncatingIfNeeded: i ^ (i >> 8) ^ (i >> 16)) })
+    try SpeechProcess.write(data, to: writer, process: process, cancelled: { false })
+    try writer.close()
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0)
+    #expect(try Data(contentsOf: file) == data)
 }
 
 @Test func missingModelsFolderReportsTheConfiguredFolderProblem() async {
