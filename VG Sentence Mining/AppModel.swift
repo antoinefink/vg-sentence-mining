@@ -138,13 +138,20 @@ import ScreenCaptureKit
         termination = NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in self?.discardTemporaryData() }
         windowPicker.onSelection = { [weak self] filter in
-            self?.choosingWindow = false
-            self?.start(filter: filter)
+            guard let self, choosingWindow else { return }
+            choosingWindow = false
+            start(filter: filter)
         }
-        windowPicker.onCancel = { [weak self] in self?.choosingWindow = false }
+        windowPicker.onCancel = { [weak self] in
+            guard let self, choosingWindow else { return }
+            choosingWindow = false
+            windowPicker.deactivate()
+        }
         windowPicker.onError = { [weak self] error in
-            self?.choosingWindow = false
-            self?.error = "macOS could not open the window picker. \(error.localizedDescription)"
+            guard let self, choosingWindow else { return }
+            choosingWindow = false
+            windowPicker.deactivate()
+            self.error = "macOS could not open the window picker. \(error.localizedDescription)"
         }
     }
 
@@ -315,15 +322,23 @@ import ScreenCaptureKit
 
     func chooseWindow() {
         guard modelsReady, transcriptionModel.supports(language), !recording, !starting, !choosingWindow else { return }
+        if media == nil {
+            do { media = try SessionMedia(); error = nil }
+            catch { self.error = error.localizedDescription; return }
+        }
         choosingWindow = true
         windowPicker.present()
     }
 
     private func start(filter: SCContentFilter) {
-        guard modelsReady, !recording, !starting, let media else { return }
+        guard modelsReady, !recording, !starting, let media else {
+            windowPicker.deactivate()
+            return
+        }
         starting = true
         error = nil
         Task {
+            defer { windowPicker.deactivate() }
             // ScreenCaptureKit may reject a window that closed after selection.
             // Keep the previous transcript and media until a stream is running.
             let events: AsyncThrowingStream<CaptureEvent, Error>

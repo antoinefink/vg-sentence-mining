@@ -17,15 +17,22 @@ import ScreenCaptureKit
         configuration.excludedBundleIDs = [Bundle.main.bundleIdentifier ?? "io.antoine.vg-sentence-mining"]
         configuration.allowsChangingSelectedContent = false
         picker.defaultConfiguration = configuration
+        picker.maximumStreamCount = 1
         picker.isActive = true
         picker.present(using: .window)
     }
 
+    func deactivate() {
+        SCContentSharingPicker.shared.isActive = false
+    }
+
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
+        guard stream == nil else { return }
         Task { @MainActor [weak self] in self?.onSelection?(filter) }
     }
 
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
+        guard stream == nil else { return }
         Task { @MainActor [weak self] in self?.onCancel?() }
     }
 
