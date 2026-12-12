@@ -120,9 +120,7 @@ public final class SpeechModelInstaller: Sendable {
             try Data().write(to: log, options: .atomic)
             progress(.init(message: "Preparing the speech engine…"))
             let uv = try await bootstrap(runtime: runtime, log: log)
-            var environment = ProcessInfo.processInfo.environment.filter {
-                !$0.key.hasPrefix("UV_") && !$0.key.hasPrefix("PIP_") && !$0.key.hasPrefix("PYTHON") && !$0.key.hasPrefix("HF_")
-            }
+            var environment = SpeechProcess.environment()
             environment["UV_PYTHON_INSTALL_DIR"] = runtime.appendingPathComponent("Python").path
             environment["UV_CACHE_DIR"] = runtime.appendingPathComponent("cache/uv").path
             environment["UV_PYTHON_PREFERENCE"] = "only-managed"

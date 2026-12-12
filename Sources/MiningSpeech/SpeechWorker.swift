@@ -15,7 +15,7 @@ final class SpeechWorker: @unchecked Sendable {
     }
     private struct Request: Encodable {
         let id: String
-        let audio: String
+        let audio: Data
         let language: String
         let glossary: [String]
     }
@@ -53,7 +53,7 @@ final class SpeechWorker: @unchecked Sendable {
         try log.seekToEnd()
         process.executableURL = python
         process.arguments = ["-u", script.path, "--runtime", runtime.path, "--models", models.path, "--model", model.rawValue]
-        var environment = ProcessInfo.processInfo.environment
+        var environment = SpeechProcess.environment()
         environment["HF_HUB_OFFLINE"] = "1"
         environment["TOKENIZERS_PARALLELISM"] = "false"
         environment["PYTHONUNBUFFERED"] = "1"
@@ -86,9 +86,13 @@ final class SpeechWorker: @unchecked Sendable {
         guard model.supports(language) else { throw MiningError.message("\(model.name) does not support word timings for \(language.name). Choose another transcription model.") }
         return try await operation(timeout: 60) {
             let data = audio.withUnsafeBytes { Data($0) }
-            let request = Request(id: UUID().uuidString, audio: data.base64EncodedString(), language: language.rawValue,
-                                  glossary: self.model.supportsGlossary ? glossary : [])
-            var encoded = try JSONEncoder().encode(request)
+            // The worker considers only the first 32 entries. Avoid sending the
+            // full game glossary with each overlapping recognition window.
+            let request = Request(id: UUID().uuidString, audio: data, language: language.rawValue,
+                                  glossary: self.model.supportsGlossary ? Array(glossary.prefix(32)) : [])
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            var encoded = try encoder.encode(request)
             encoded.append(10)
             do {
                 try SpeechProcess.write(encoded, to: self.input.fileHandleForWriting, process: self.process,

@@ -3,6 +3,16 @@ import MiningCore
 @testable import MiningSpeech
 import Testing
 
+@Test func speechEnvironmentDoesNotInheritAnUnrelatedPythonRuntime() {
+    let inherited = [
+        "UV_CACHE_DIR": "uv", "PIP_CONFIG_FILE": "pip", "HF_HOME": "cache", "PYTHONHOME": "home",
+        "PYTHONPATH": "foreign", "VIRTUAL_ENV": "venv", "__PYVENV_LAUNCHER__": "launcher",
+        "TRANSCRIBE_LIBRARY": "library", "HOME": "/users/test", "PATH": "/bin", "LANG": "de_DE.UTF-8"
+    ]
+    let clean = SpeechProcess.environment(from: inherited)
+    #expect(clean == ["HOME": "/users/test", "PATH": "/bin", "LANG": "de_DE.UTF-8", "PYTHONNOUSERSITE": "1"])
+}
+
 private func fakeWorker(runtime: URL, model: TranscriptionModel = .parakeetUltra, script: String) throws -> SpeechWorker {
     let bin = runtime.appendingPathComponent(".venv/bin", isDirectory: true)
     try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -109,6 +119,30 @@ private func fakeWorker(runtime: URL, model: TranscriptionModel = .parakeetUltra
     process.waitUntilExit()
     #expect(process.terminationStatus == 0)
     #expect(try Data(contentsOf: file) == data)
+}
+
+@Test func speechRequestPreservesFloatBytesAndOnlySendsUsableGlossaryTerms() async throws {
+    let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: runtime) }
+    let worker = try fakeWorker(runtime: runtime, model: .whisperLargeV3, script: #"""
+    printf '%s\n' '{"kind":"ready","protocol":1,"model":"whisper-large-v3","glossarySupported":true}'
+    IFS= read -r line
+    printf '%s\n' "$line" > "${0%/.venv/bin/python}/request.json"
+    id=$(printf '%s\n' "$line" | /usr/bin/sed -E 's/.*"id":"([^"]+)".*/\1/')
+    printf '{"id":"%s","words":[]}\n' "$id"
+    """#)
+    let glossary = (1...500).map { "Term \($0)" }
+    let audio = Array(repeating: Float(0.99999994), count: 1_600)
+    try await worker.start()
+    let words = try await worker.transcribe(audio, language: .german, glossary: glossary)
+    await worker.shutdown()
+    #expect(words.isEmpty)
+    let data = try Data(contentsOf: runtime.appendingPathComponent("request.json"))
+    let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let encoded = try #require(json["audio"] as? String)
+    #expect(Data(base64Encoded: encoded) == audio.withUnsafeBytes { Data($0) })
+    #expect(json["glossary"] as? [String] == Array(glossary.prefix(32)))
+    #expect(!String(decoding: data, as: UTF8.self).contains("\\/"))
 }
 
 @Test func missingModelsFolderReportsTheConfiguredFolderProblem() async {

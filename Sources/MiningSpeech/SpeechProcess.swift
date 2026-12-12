@@ -4,6 +4,17 @@ import Foundation
 /// A helper can inherit a pipe and keep it open after our direct child exits.
 /// Check the process between waits instead of relying on EOF or a broken pipe.
 enum SpeechProcess {
+    /// Use the selected managed Python environment, even when launched from
+    /// a terminal that has activated a different virtual environment.
+    static func environment(from source: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var clean = source.filter { key, _ in
+            !key.hasPrefix("UV_") && !key.hasPrefix("PIP_") && !key.hasPrefix("PYTHON") && !key.hasPrefix("HF_")
+                && key != "VIRTUAL_ENV" && key != "__PYVENV_LAUNCHER__" && key != "TRANSCRIBE_LIBRARY"
+        }
+        clean["PYTHONNOUSERSITE"] = "1"
+        return clean
+    }
+
     static func terminate(_ process: Process) {
         guard process.isRunning else { return }
         let pid = process.processIdentifier
