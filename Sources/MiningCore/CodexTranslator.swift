@@ -55,20 +55,17 @@ public actor CodexTranslator {
                 process.arguments = ["exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "--output-schema", schema.path, "--output-last-message", output.path, "-"]
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = errors
-                let pipe = Pipe()
-                process.standardInput = pipe
-                let deadline = DispatchWorkItem { running.cancel(timedOut: true) }
+                // A CLI can exit before it reads stdin. An unlinked file avoids
+                // both SIGPIPE and a blocked writer for long edited sentences.
+                let promptURL = root.appendingPathComponent("prompt")
+                try Data(prompt.utf8).write(to: promptURL)
+                let stdin = try FileHandle(forReadingFrom: promptURL)
+                defer { try? stdin.close() }
+                try FileManager.default.removeItem(at: promptURL)
+                process.standardInput = stdin
                 stage = "launch"
-                try running.start(process)
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
-                defer { deadline.cancel() }
-                defer { try? pipe.fileHandleForWriting.close() }
-                stage = "request"
-                try pipe.fileHandleForWriting.write(contentsOf: Data(prompt.utf8))
-                try pipe.fileHandleForWriting.close()
-                process.waitUntilExit()
-                deadline.cancel()
-                exitCode = process.terminationStatus
+                exitCode = try await running.run(process, timeout: timeout)
+                stage = "response"
                 try running.checkCancellation()
                 guard exitCode == 0 else {
                     // Inspect only the tail; never persist CLI text in Console or alerts.
@@ -92,7 +89,7 @@ public actor CodexTranslator {
                 Self.logger.info("Translation succeeded: request=\(requestID, privacy: .public), elapsed=\(String(describing: started.duration(to: .now)), privacy: .public)")
                 return result
             } catch {
-                // Cancellation and timeout take precedence even if terminating the CLI breaks stdin.
+                // Cancellation and timeout take precedence over a CLI error.
                 do { try running.checkCancellation() }
                 catch let interruption {
                     stage = interruption is CancellationError ? "cancelled" : "timeout"
@@ -136,18 +133,33 @@ private final class TranslationProcess: @unchecked Sendable {
     private var process: Process?
     private var cancelled = false
     private var timedOut = false
-    func start(_ process: Process) throws {
-        lock.lock(); defer { lock.unlock() }
-        if cancelled { throw CancellationError() }
-        try process.run()
-        self.process = process
+    func run(_ process: Process, timeout: TimeInterval) async throws -> Int32 {
+        let deadline = DispatchWorkItem { [weak self] in self?.cancel(timedOut: true) }
+        defer { deadline.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            lock.lock(); defer { lock.unlock() }
+            guard !cancelled else { continuation.resume(throwing: CancellationError()); return }
+            process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+            do {
+                try process.run()
+                self.process = process
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
     }
     func cancel(timedOut: Bool = false) {
         lock.lock(); defer { lock.unlock() }
-        guard !cancelled else { return }
+        guard !cancelled, !timedOut || process?.isRunning == true else { return }
         cancelled = true
         self.timedOut = timedOut
-        if let process, process.isRunning { process.terminate() }
+        guard let process, process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
     }
     func checkCancellation() throws {
         lock.lock(); defer { lock.unlock() }

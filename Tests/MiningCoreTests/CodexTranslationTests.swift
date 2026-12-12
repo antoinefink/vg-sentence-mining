@@ -43,12 +43,12 @@ struct CodexTranslationTests {
         #expect(!result.sentenceTranslation.isEmpty)
     }
 
-    private func withCLI<T>(_ script: String, run: (String) async throws -> T) async throws -> T {
+    private func withCLI<T>(_ script: String, readInput: Bool = true, run: (String) async throws -> T) async throws -> T {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let cli = root.appendingPathComponent("codex")
-        try Data("#!/bin/sh\ncat >/dev/null\n\(script)\n".utf8).write(to: cli)
+        try Data("#!/bin/sh\n\(readInput ? "cat >/dev/null" : "")\n\(script)\n".utf8).write(to: cli)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
         return try await run(cli.path)
     }
@@ -89,8 +89,9 @@ struct CodexTranslationTests {
         }
     }
 
-    @Test func timeoutIsDistinctFromAuthenticationFailure() async throws {
-        try await withCLI("exec /bin/sleep 10") { cli in
+    @Test(arguments: ["exec /bin/sleep 10", "trap '' TERM; for n in 1 2 3 4 5 6 7; do /bin/sleep 1; done"])
+    func timeoutIsDistinctFromAuthenticationFailure(script: String) async throws {
+        try await withCLI(script) { cli in
             let started = ContinuousClock.now
             do {
                 _ = try await explain(cli, translator: CodexTranslator(timeout: 0.1))
@@ -100,6 +101,30 @@ struct CodexTranslationTests {
                 #expect(!error.localizedDescription.contains("login"))
             }
             #expect(started.duration(to: .now) < .seconds(5))
+        }
+    }
+
+    @Test func immediateExitWithoutReadingLargeInputIsReported() async throws {
+        try await withCLI("exit 19", readInput: false) { cli in
+            do {
+                _ = try await CodexTranslator().explain(word: "Test", sentence: String(repeating: "Test ", count: 100_000),
+                                                         language: .german, executable: cli)
+                Issue.record("The CLI exited without reading stdin")
+            } catch {
+                #expect(error.localizedDescription.contains("code 19"))
+            }
+        }
+    }
+
+    @Test func missingInterpreterReportsLaunchFailure() async throws {
+        try await withCLI("") { cli in
+            try Data("#!/no-such-interpreter-for-codex\n".utf8).write(to: URL(fileURLWithPath: cli))
+            do {
+                _ = try await explain(cli)
+                Issue.record("The executable has no interpreter")
+            } catch {
+                #expect(error.localizedDescription.contains("could not start"))
+            }
         }
     }
 
@@ -126,6 +151,8 @@ struct CodexTranslationTests {
 
     @Test func validResponseStillDecodesAfterLargeDiagnostics() async throws {
         let script = #"""
+        grep -q 'Ein Spion des Kaisers.' || exit 17
+        test ! -e prompt || exit 18
         while [ $# -gt 0 ]; do
           if [ "$1" = '--output-last-message' ]; then shift; output=$1; fi
           shift
@@ -133,7 +160,7 @@ struct CodexTranslationTests {
         /usr/bin/yes 'diagnostic line' | /usr/bin/head -c 100000 >&2
         echo '{"dictionaryForm":"Kaiser","definition":"emperor","sentenceTranslation":"A spy for the emperor."}' > "$output"
         """#
-        try await withCLI(script) { cli in
+        try await withCLI(script, readInput: false) { cli in
             let result = try await explain(cli)
             #expect(result.dictionaryForm == "Kaiser")
             #expect(result.definition == "emperor")
