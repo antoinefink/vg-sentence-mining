@@ -263,6 +263,10 @@ private struct WordInspector: View {
                         if let error = model.pronunciationError { Text(error).font(.caption).foregroundStyle(.red) }
                         if let image = screenshotImage {
                             Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: .infinity)
+                        } else if model.frameIndex < 0 {
+                            ContentUnavailableView("Frame expired", systemImage: "photo",
+                                description: Text(model.frames.isEmpty ? "No frames remain for this sentence." : "Choose another frame using the right arrow."))
+                                .frame(height: 150)
                         } else {
                             ContentUnavailableView("No matching image", systemImage: "photo", description: Text("The game window may have stopped drawing in the background.")).frame(height: 150)
                         }

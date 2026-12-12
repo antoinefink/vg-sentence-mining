@@ -6,7 +6,6 @@ import SwiftUI
         WindowGroup {
             ContentView(model: model)
                 .frame(minWidth: 880, minHeight: 650)
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.discardTemporaryData() }
         }
         .defaultSize(width: 1120, height: 800)
         Settings { SettingsView(model: model) }

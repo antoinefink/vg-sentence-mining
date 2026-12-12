@@ -39,6 +39,79 @@ import Testing
     #expect(files.filter { $0.pathExtension == "pcm" }.isEmpty)
 }
 
+@Test @MainActor func missingFilesDoNotBlockBufferExpiry() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-expire-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = try SessionMedia(bufferDirectory: directory)
+    let start = Date()
+    try media.appendAudio(Array(repeating: 0.1, count: 32_000), date: start)
+    for i in 0...3 { try media.addScreenshot(Data([UInt8(i)]), date: start.addingTimeInterval(Double(i))) }
+    let frames = media.screenshots
+    let clip = try media.audioClip(start: 0, end: 1)
+    let root = clip.deletingLastPathComponent()
+    try FileManager.default.removeItem(at: frames[1].url)
+    try FileManager.default.removeItem(at: root.appendingPathComponent("0.pcm"))
+    try media.expire(now: start.addingTimeInterval(1802))
+    try media.expire(now: start.addingTimeInterval(1802))
+    #expect(media.screenshots.map(\.id) == [frames[3].id])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [frames[3].url.lastPathComponent])
+}
+
+@Test @MainActor func livePreviewReadsPendingSamplesWithoutExtraChunks() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-clip-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = try SessionMedia(bufferDirectory: directory)
+    let start = Date()
+    try media.appendAudio(Array(repeating: 0.25, count: 16_000), date: start)
+    try media.appendAudio(Array(repeating: -0.25, count: 8_000), date: start.addingTimeInterval(1))
+    _ = try media.audioClip(start: 0, end: 0.5)
+    let clip = try media.audioClip(start: 0.75, end: 1.75)
+    let decoded = try AudioFixture.read(Data(contentsOf: clip))
+    let channel = try #require(decoded.channels.first)
+    #expect(channel.count == 12_000)
+    #expect(abs(channel[3999] - 0.25) < 0.001)
+    #expect(abs(channel[4000] + 0.25) < 0.001)
+    #expect(throws: MiningError.self) { try media.audioClip(start: 1.5, end: 2, preRoll: 0.2) }
+    let root = clip.deletingLastPathComponent()
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasSuffix(".pcm") } == ["0.pcm"])
+    try media.appendAudio(Array(repeating: 0, count: 8_000), date: start.addingTimeInterval(1.5))
+    #expect(try Data(contentsOf: root.appendingPathComponent("16000.pcm")).count == 16_000 * MemoryLayout<Float>.size)
+}
+
+@Test @MainActor func expiredPreRollDoesNotExpireTheSentenceItself() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-preroll-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = try SessionMedia(bufferDirectory: directory)
+    let start = Date()
+    try media.appendAudio(Array(repeating: 0.1, count: 32_000), date: start)
+    let now = start.addingTimeInterval(1801)
+    try media.expire(now: now)
+    let clip = try media.audioClip(start: 1.1, end: 2, preRoll: 0.2, now: now)
+    #expect(try AVAudioFile(forReading: clip).length == 16_000)
+    #expect(throws: MiningError.self) {
+        try media.audioClip(start: 1.1, end: 2, preRoll: 0.2, now: now.addingTimeInterval(0.1))
+    }
+}
+
+@Test @MainActor func identicalScreenshotsShareStorageButExpireSeparately() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-frames-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = try SessionMedia(bufferDirectory: directory)
+    let start = Date()
+    let image = Data(repeating: 7, count: 1024)
+    try media.addScreenshot(image, date: start)
+    try media.addScreenshot(image, date: start.addingTimeInterval(1))
+    let first = media.screenshots[0], second = media.screenshots[1]
+    let attributes = try FileManager.default.attributesOfItem(atPath: first.url.path)
+    #expect(attributes[.referenceCount] as? Int == 2)
+    try media.expire(now: start.addingTimeInterval(1800))
+    #expect(!FileManager.default.fileExists(atPath: first.url.path))
+    #expect(try Data(contentsOf: second.url) == image)
+    try media.reset()
+    try media.addScreenshot(image, date: start.addingTimeInterval(1801))
+    #expect(try Data(contentsOf: media.screenshots[0].url) == image)
+}
+
 @Test @MainActor func recoveredAudioGapsKeepLaterClipsAndScreenshotsAligned() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-gap-media-test-\(UUID())")
     defer { try? FileManager.default.removeItem(at: directory) }

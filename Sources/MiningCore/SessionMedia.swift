@@ -6,6 +6,7 @@ public struct Screenshot: Identifiable {
     public let id = UUID()
     public let date: Date
     public let url: URL
+    public var expiresAt: Date { date.addingTimeInterval(1800) }
 }
 
 /// Owns only this app's temporary captures. Exported media belongs to the receiving collection.
@@ -17,6 +18,7 @@ public struct Screenshot: Identifiable {
         var end: Double { start + Double(count) / 16000 }
     }
     public private(set) var screenshots: [Screenshot] = []
+    private var lastScreenshotData: Data?
     private var chunks: [AudioChunk] = []
     private var pending: [Float] = []
     private var sampleCount = 0
@@ -73,12 +75,21 @@ public struct Screenshot: Identifiable {
             try FileManager.default.removeItem(at: file)
         }
         screenshots.removeAll(); chunks.removeAll(); pending.removeAll(); sampleCount = 0; sessionStart = nil
+        lastScreenshotData = nil
         previewExpiresAt = nil
     }
 
     public func addScreenshot(_ data: Data, date: Date) throws {
         let url = root.appendingPathComponent("\(UUID().uuidString).jpg")
-        try data.write(to: url, options: .atomic)
+        // Idle captures repeat the JPEG every second. Give each frame an
+        // independently expiring name without rewriting identical bytes.
+        if let previous = screenshots.last, data == lastScreenshotData {
+            do { try FileManager.default.linkItem(at: previous.url, to: url) }
+            catch { try data.write(to: url, options: .atomic) }
+        } else {
+            try data.write(to: url, options: .atomic)
+        }
+        lastScreenshotData = data
         screenshots.append(Screenshot(date: date, url: url))
     }
 
@@ -105,41 +116,54 @@ public struct Screenshot: Identifiable {
     }
 
     public func expire(now: Date) throws {
-        let cutoff = now.addingTimeInterval(-1800)
-        for frame in screenshots where frame.date <= cutoff { try FileManager.default.removeItem(at: frame.url) }
-        screenshots.removeAll { $0.date <= cutoff }
+        // A missing temporary file is already expired. Retry other failures
+        // next tick without blocking cleanup of the rest of the buffer.
+        var firstError: Error?
+        func remove(_ url: URL) -> Bool {
+            do { try FileManager.default.removeItem(at: url); return true }
+            catch let error as CocoaError where error.code == .fileNoSuchFile { return true }
+            catch { firstError = firstError ?? error; return false }
+        }
+        if let latest = screenshots.last, latest.expiresAt <= now { lastScreenshotData = nil }
+        screenshots.removeAll { $0.expiresAt <= now && remove($0.url) }
         if let sessionStart {
-            let seconds = cutoff.timeIntervalSince(sessionStart)
-            for chunk in chunks where chunk.end <= seconds { try FileManager.default.removeItem(at: chunk.url) }
-            chunks.removeAll { $0.end <= seconds }
+            let seconds = now.timeIntervalSince(sessionStart) - 1800
+            chunks.removeAll { $0.end <= seconds && remove($0.url) }
             if Double(sampleCount + pending.count) / 16000 <= seconds {
                 sampleCount += pending.count
                 pending.removeAll()
             }
         }
         if let previewExpiresAt, previewExpiresAt <= now { try clearPreview() }
+        if let firstError { throw firstError }
     }
 
     public func nearbyScreenshots(at date: Date) -> [Screenshot] {
         screenshots.filter { abs($0.date.timeIntervalSince(date)) <= 4 }.sorted { $0.date < $1.date }
     }
 
-    public func audioClip(start: Double, end: Double, now: Date = Date()) throws -> URL {
+    public func audioClip(start: Double, end: Double, preRoll: Double = 0, now: Date = Date()) throws -> URL {
         guard let sessionStart, sessionStart.addingTimeInterval(start + 1800) > now, end > start else {
             throw MiningError.message("This sentence has expired from the 30-minute buffer.")
         }
-        try flush()
-        let availableEnd = Double(sampleCount) / 16000
-        let lower = max(0, start)
+        let availableEnd = Double(sampleCount + pending.count) / 16000
+        let lower = max(0, start - max(0, preRoll), now.timeIntervalSince(sessionStart) - 1800)
         let upper = min(end, availableEnd)
+        guard start < availableEnd, upper > lower else {
+            throw MiningError.message("The audio clip is no longer available.")
+        }
         var samples: [Float] = []
-        for chunk in chunks where chunk.end > lower && chunk.start < upper {
-            let data = try Data(contentsOf: chunk.url)
-            let floats = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-            let from = max(0, Int(((lower - chunk.start) * 16000).rounded()))
-            let to = min(floats.count, Int(((upper - chunk.start) * 16000).rounded()))
+        func append(_ floats: [Float], at offset: Double) {
+            let from = max(0, Int(((lower - offset) * 16000).rounded()))
+            let to = min(floats.count, Int(((upper - offset) * 16000).rounded()))
             if from < to { samples.append(contentsOf: floats[from..<to]) }
         }
+        for chunk in chunks where chunk.end > lower && chunk.start < upper {
+            let data = try Data(contentsOf: chunk.url)
+            append(data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }, at: chunk.start)
+        }
+        let pendingStart = Double(sampleCount) / 16000
+        if !pending.isEmpty, pendingStart < upper { append(pending, at: pendingStart) }
         guard !samples.isEmpty else { throw MiningError.message("The audio clip is no longer available.") }
         let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))!
@@ -148,7 +172,7 @@ public struct Screenshot: Identifiable {
         let url = root.appendingPathComponent("preview.wav")
         let output = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false])
         try output.write(from: buffer)
-        previewExpiresAt = sessionStart.addingTimeInterval(start + 1800)
+        previewExpiresAt = sessionStart.addingTimeInterval(lower + 1800)
         return url
     }
 

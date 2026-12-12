@@ -113,6 +113,7 @@ import ScreenCaptureKit
     private var wordPlayer: AVAudioPlayer?
     private var wordAudioTarget: String?
     private var timer: AnyCancellable?
+    private var termination: AnyCancellable?
     private var audioTimeline = CaptureAudioTimeline()
     private let captureLogger = Logger(subsystem: "io.antoine.vg-sentence-mining", category: "Capture")
     private var recognitionRunning = false
@@ -134,6 +135,8 @@ import ScreenCaptureKit
         do { media = try SessionMedia() } catch { self.error = error.localizedDescription }
         do { hasReplicateToken = try tokenStore.load() != nil } catch { self.error = error.localizedDescription }
         timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { [weak self] date in self?.expire(at: date) }
+        termination = NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in self?.discardTemporaryData() }
         windowPicker.onSelection = { [weak self] filter in
             self?.choosingWindow = false
             self?.start(filter: filter)
@@ -438,7 +441,7 @@ import ScreenCaptureKit
         selected = row
         selectedWord = word.text.trimmingCharacters(in: .punctuationCharacters)
         sentence = row.text
-        frames = media?.nearbyScreenshots(at: row.capturedAt) ?? []
+        frames = media?.nearbyScreenshots(at: row.capturedAt).filter { $0.expiresAt > now } ?? []
         frameIndex = frames.indices.min(by: { abs(frames[$0].date.timeIntervalSince(row.capturedAt)) < abs(frames[$1].date.timeIntervalSince(row.capturedAt)) }) ?? 0
         updateExportStatus()
         explainSelection()
@@ -484,7 +487,7 @@ import ScreenCaptureKit
         guard let selected, let media else { return }
         do {
             wordPlayer?.stop()
-            let url = try media.audioClip(start: max(0, selected.start - 0.2), end: selected.end + 0.3)
+            let url = try media.audioClip(start: selected.start, end: selected.end + 0.3, preRoll: 0.2)
             player = try AVAudioPlayer(contentsOf: url)
             player?.play()
         } catch { self.error = error.localizedDescription }
@@ -584,7 +587,8 @@ import ScreenCaptureKit
             defer { sending = false }
             do {
                 guard selected.expiresAt > Date() else { throw MiningError.message("This sentence has expired.") }
-                let url = try media.audioClip(start: max(0, selected.start - 0.2), end: selected.end + 0.3)
+                guard frame.expiresAt > Date() else { throw MiningError.message("The selected frame expired. Choose another frame.") }
+                let url = try media.audioClip(start: selected.start, end: selected.end + 0.3, preRoll: 0.2)
                 let audio = try Data(contentsOf: url), screenshot = try Data(contentsOf: frame.url)
                 let client = AnkiClient()
                 let noteID: Int64
@@ -703,7 +707,15 @@ import ScreenCaptureKit
             let activeIDs = Set(rows.map(\.id))
             sentWords = sentWords.filter { activeIDs.contains($0.key) }
         }
-        if let selected, selected.expiresAt <= date { clearSelection(); status = "The selected sentence expired from the 30-minute buffer." }
+        if let selected, selected.expiresAt <= date {
+            clearSelection()
+            status = "The selected sentence expired from the 30-minute buffer."
+        } else if let first = frames.first, first.expiresAt <= date {
+            let chosenID = chosenFrame?.id
+            frames.removeAll { $0.expiresAt <= date }
+            // Never silently substitute a different screenshot on the card.
+            frameIndex = frames.firstIndex { $0.id == chosenID } ?? -1
+        }
         do { try media?.expire(now: date) } catch { self.error = error.localizedDescription }
     }
 }
