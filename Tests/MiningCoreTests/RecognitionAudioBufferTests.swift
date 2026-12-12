@@ -67,7 +67,7 @@ import Testing
         if windows.count > 5 { break }
     }
     #expect(windows.map(\.endSample) == [40, 80, 120, 160, 185])
-    #expect(windows.allSatisfy { $0.isFinal })
+    #expect(windows.map(\.isFinal) == [false, false, false, false, true])
     #expect(windows.last?.samples == (105..<185).map(Float.init))
     #expect(buffer.next(final: true) == nil)
 }

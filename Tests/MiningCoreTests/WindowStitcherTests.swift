@@ -55,3 +55,49 @@ import Testing
     #expect(stitcher.append(next, through: 50).map(\.text) == ["Es", "sei"])
     #expect(stitcher.append(next, through: 52).isEmpty)
 }
+
+@Test func repeatedPhraseWithoutTheOriginalInTheNextWindowIsKept() {
+    var stitcher = WindowStitcher()
+    _ = stitcher.append([.init(text: "Komm", start: 1, end: 1.2),
+                         .init(text: "mit", start: 1.2, end: 1.4)], through: 1.5)
+    let repeatPhrase = [SpokenWord(text: "komm", start: 1.6, end: 1.8),
+                        SpokenWord(text: "mit!", start: 1.8, end: 2)]
+    #expect(stitcher.append(repeatPhrase, through: 2.5) == repeatPhrase)
+}
+
+@Test func originalPhraseTailDoesNotAnchorOverARepetition() {
+    var stitcher = WindowStitcher()
+    let tail = SpokenWord(text: "mit", start: 1.2, end: 1.4)
+    _ = stitcher.append([.init(text: "Komm", start: 1, end: 1.2), tail], through: 1.5)
+    let repeated = [SpokenWord(text: "komm", start: 1.6, end: 1.8),
+                    SpokenWord(text: "mit!", start: 1.8, end: 2)]
+    #expect(stitcher.append([tail] + repeated, through: 2.5) == repeated)
+}
+
+@Test func overlappingWordsWaitForTheEarlierWordAtTheCutoff() {
+    var stitcher = WindowStitcher()
+    let words = [SpokenWord(text: "warte", start: 3.1, end: 3.8),
+                 SpokenWord(text: "mal", start: 3.4, end: 3.45)]
+    #expect(stitcher.append(words, through: 3.5).isEmpty)
+    #expect(stitcher.append(words, through: 5.5) == words)
+    let shifted = [SpokenWord(text: "warte", start: 3.5, end: 4.2),
+                   SpokenWord(text: "mal", start: 3.8, end: 3.85)]
+    #expect(stitcher.append(shifted, through: 7.5).isEmpty)
+}
+
+@Test func sampleTimeRoundingDoesNotDropTheLastWord() {
+    var stitcher = WindowStitcher()
+    let end = Double(145_920) / 16_000
+    let last = SpokenWord(text: "Ende.", start: 9, end: Double(17_920) / 16_000 + 8)
+    let later = SpokenWord(text: "Weiter.", start: end, end: end + 1 / 16_000)
+    #expect(stitcher.append([last, later], through: end) == [last])
+}
+
+@Test func phraseCanShiftByTheDurationOfAShortWord() {
+    var stitcher = WindowStitcher()
+    _ = stitcher.append([.init(text: "zu", start: 1, end: 1.2),
+                         .init(text: "mir", start: 1.2, end: 1.4)], through: 1.5)
+    let shifted = [SpokenWord(text: "zu", start: 1.2, end: 1.4),
+                   SpokenWord(text: "mir", start: 1.4, end: 1.6)]
+    #expect(stitcher.append(shifted, through: 3.5).isEmpty)
+}

@@ -45,7 +45,8 @@ public struct RecognitionAudioBuffer: Sendable {
             samples: Array(samples[(start - retainedStart)..<(end - retainedStart)]),
             startSample: start,
             endSample: end,
-            isFinal: final
+            // Intermediate windows still need the recognizer's lookahead while draining.
+            isFinal: final && end == totalSamples
         )
     }
 
