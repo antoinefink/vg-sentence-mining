@@ -321,14 +321,22 @@ import ScreenCaptureKit
 
     private func start(filter: SCContentFilter) {
         guard modelsReady, !recording, !starting, let media else { return }
-        if #available(macOS 15.2, *) {
-            sourceName = filter.includedWindows.first?.owningApplication?.applicationName ?? "Game"
-        }
-        clearSelection()
         starting = true
         error = nil
         Task {
-            defer { starting = false }
+            // ScreenCaptureKit may reject a window that closed after selection.
+            // Keep the previous transcript and media until a stream is running.
+            let events: AsyncThrowingStream<CaptureEvent, Error>
+            do { events = try await capture.start(filter: filter) }
+            catch {
+                starting = false
+                self.error = error.localizedDescription
+                return
+            }
+            if #available(macOS 15.2, *) {
+                sourceName = filter.includedWindows.first?.owningApplication?.applicationName ?? "Game"
+            }
+            clearSelection()
             var recognitionTask: Task<Void, Never>?
             var recognitionError: Error?
             do {
@@ -336,8 +344,8 @@ import ScreenCaptureKit
                 assembler = TranscriptAssembler(); rows.removeAll(); sentWords.removeAll()
                 audioTimeline = CaptureAudioTimeline(); captureRecoveryNotice = nil
                 await speech.start(language: language)
-                let events = try await capture.start(filter: filter)
                 recording = true
+                starting = false
                 recognitionRunning = true
                 status = "Recording \(sourceName). Waiting for speech…"
                 recognitionTask = Task {
@@ -382,7 +390,7 @@ import ScreenCaptureKit
                             try media.appendAudio(silence, date: packet.date)
                             try await speech.ingest(silence)
                         }
-                        let samples = Array(packet.samples.dropFirst(adjustment.trimmedSamples))
+                        let samples = adjustment.trimmedSamples == 0 ? packet.samples : Array(packet.samples.dropFirst(adjustment.trimmedSamples))
                         if !samples.isEmpty {
                             try media.appendAudio(samples, date: packet.date)
                             try await speech.ingest(samples)
@@ -407,7 +415,7 @@ import ScreenCaptureKit
                 modelsReady = false
             }
             await speech.discardSession()
-            recording = false; stopping = false
+            recording = false; starting = false; stopping = false
         }
     }
 

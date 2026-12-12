@@ -14,21 +14,13 @@ enum CaptureEvent: Sendable {
     case screenshot(Data, Date)
 }
 
-final class CaptureService: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    private var stream: SCStream?
-    private var continuation: AsyncThrowingStream<CaptureEvent, Error>.Continuation?
-    private let queue = DispatchQueue(label: "io.antoine.vg.capture")
-    private let context = CIContext()
-    private let logger = Logger(subsystem: "io.antoine.vg-sentence-mining", category: "Capture")
-    private var resampler: CaptureAudioResampler?
-    private var lastScreenshot = -Double.infinity
-    private var lastImage: Data?
-    private let hostEpoch = Date().timeIntervalSince1970 - CMClockGetTime(CMClockGetHostTimeClock()).seconds
+@MainActor final class CaptureService {
+    private var active: (stream: SCStream, output: CaptureOutput)?
 
     func start(filter: SCContentFilter) async throws -> AsyncThrowingStream<CaptureEvent, Error> {
-        let events = AsyncThrowingStream<CaptureEvent, Error>(bufferingPolicy: .bufferingOldest(1600)) { continuation in
-            self.continuation = continuation
-        }
+        guard active == nil else { throw MiningError.message("Capture is already running.") }
+        let (events, continuation) = AsyncThrowingStream<CaptureEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(1600))
+        let output = CaptureOutput(continuation: continuation)
         let configuration = SCStreamConfiguration()
         configuration.width = max(1, min(1920, Int(filter.contentRect.width * CGFloat(filter.pointPixelScale))))
         configuration.height = max(1, Int(Double(configuration.width) * filter.contentRect.height / max(1, filter.contentRect.width)))
@@ -38,29 +30,52 @@ final class CaptureService: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         configuration.sampleRate = 48000
         configuration.channelCount = 2
         configuration.showsCursor = false
-        let capture = SCStream(filter: filter, configuration: configuration, delegate: self)
-        try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        try capture.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
-        stream = capture
-        lastScreenshot = -Double.infinity
-        lastImage = nil
-        resampler = nil
+        let capture = SCStream(filter: filter, configuration: configuration, delegate: output)
+        try capture.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
+        try capture.addStreamOutput(output, type: .audio, sampleHandlerQueue: output.queue)
+        active = (capture, output)
         do { try await capture.startCapture() }
-        catch { continuation?.finish(throwing: error); stream = nil; throw error }
+        catch {
+            if active?.stream === capture { active = nil }
+            continuation.finish(throwing: error)
+            throw error
+        }
         return events
     }
 
     func stop() async throws {
-        let capture = stream
-        stream = nil
-        defer { continuation?.finish(); continuation = nil; lastImage = nil }
-        try await capture?.stopCapture()
+        guard let session = active else { return }
+        active = nil
+        defer { session.output.finish() }
+        try await session.stream.stopCapture()
+    }
+}
+
+// Each stream owns its callback state. Late callbacks can only reach that
+// stream's continuation, and only its serial sample queue touches the caches.
+private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
+    let queue = DispatchQueue(label: "io.antoine.vg.capture")
+    private let continuation: AsyncThrowingStream<CaptureEvent, Error>.Continuation
+    private let context = CIContext()
+    private let logger = Logger(subsystem: "io.antoine.vg-sentence-mining", category: "Capture")
+    private var resampler: CaptureAudioResampler?
+    private var lastScreenshot = -Double.infinity
+    private var lastImage: Data?
+    private let hostEpoch = Date().timeIntervalSince1970 - CMClockGetTime(CMClockGetHostTimeClock()).seconds
+
+    init(continuation: AsyncThrowingStream<CaptureEvent, Error>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func finish(error: Error? = nil) {
+        // Keep this output alive until samples queued before stop have drained.
+        queue.async { self.continuation.finish(throwing: error) }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         let error = error as NSError
         logger.error("ScreenCaptureKit stopped: domain=\(error.domain, privacy: .public), code=\(error.code, privacy: .public)")
-        continuation?.finish(throwing: error)
+        finish(error: error)
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -92,12 +107,12 @@ final class CaptureService: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                 lastScreenshot = buffer.presentationTimeStamp.seconds
                 yield(.screenshot(lastImage, date))
             }
-        } catch { continuation?.finish(throwing: error) }
+        } catch { continuation.finish(throwing: error) }
     }
 
     private func yield(_ event: CaptureEvent) {
-        if case .dropped = continuation?.yield(event) {
-            continuation?.finish(throwing: MiningError.message("Transcription fell behind capture. Stop and restart the session."))
+        if case .dropped = continuation.yield(event) {
+            continuation.finish(throwing: MiningError.message("Transcription fell behind capture. Stop and restart the session."))
         }
     }
 

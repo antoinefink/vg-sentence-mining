@@ -35,6 +35,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showingCaptureSetup) { CaptureSetupView(model: model) }
+        .onChange(of: model.recording) { if model.recording { followingLive = true } }
         .sheet(isPresented: $model.showingPronunciationSetup) { PronunciationKeyView(model: model) }
         .task {
             if !model.modelsReady && !model.loadingModels { model.loadModels() }
