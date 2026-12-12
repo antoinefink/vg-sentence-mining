@@ -167,7 +167,7 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         let format = AVAudioFormat(cmAudioFormatDescription: description)
         // Keep converter latency on the original side of a gap or overlap.
         let offset = lastAudioEnd.map { date.timeIntervalSince($0) } ?? 0
-        if resampler?.inputFormat != format || abs(offset) > CaptureAudioTimeline.jitterTolerance {
+        if resampler?.inputFormat != format || CaptureAudioTimeline.isDiscontinuity(offset) {
             try finishAudio()
             logger.notice("Capture audio format: input_rate=\(format.sampleRate, privacy: .public), channels=\(format.channelCount, privacy: .public), input_frames=\(buffer.numSamples, privacy: .public), presentation_time=\(buffer.presentationTimeStamp.seconds, privacy: .public), output_rate=16000")
             resampler = try CaptureAudioResampler(inputFormat: format)

@@ -64,6 +64,22 @@ import Testing
     #expect(timeline.sampleCount == 32000)
 }
 
+@Test func fractionalPacketTimestampsRespectExactSampleBoundaries() throws {
+    let start = Date(timeIntervalSince1970: 1000)
+    func adjustment(after samples: Int) throws -> CaptureAudioTimeline.Adjustment {
+        var timeline = CaptureAudioTimeline()
+        _ = try timeline.align(sampleCount: 1120, at: start)
+        let next = start.addingTimeInterval(Double(1120 + samples) / 16000)
+        return try timeline.align(sampleCount: 1600, at: next)
+    }
+    #expect(try adjustment(after: 960).silenceSamples == 0)
+    #expect(try adjustment(after: -960).trimmedSamples == 0)
+    #expect(try adjustment(after: 961).silenceSamples == 961)
+    #expect(try adjustment(after: -961).trimmedSamples == 961)
+    #expect(try adjustment(after: 160000).silenceSamples == 160000)
+    #expect(throws: MiningError.self) { try adjustment(after: 160001) }
+}
+
 @Test func aLongCaptureRecoversOneGapWithoutAccumulatingTimingError() throws {
     var timeline = CaptureAudioTimeline()
     let start = Date(timeIntervalSince1970: 1000)
