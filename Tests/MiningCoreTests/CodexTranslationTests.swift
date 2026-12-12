@@ -137,7 +137,11 @@ struct CodexTranslationTests {
         }
     }
 
-    @Test(arguments: [("exit 0", "without a translation"), ("echo invalid > \"$output\"", "unreadable translation")])
+    @Test(arguments: [
+        ("exit 0", "without a translation"),
+        ("echo invalid > \"$output\"", "unreadable translation"),
+        (#"echo '{"dictionaryForm":" ","definition":"word","sentenceTranslation":"text"}' > "$output""#, "incomplete translation")
+    ])
     func missingAndMalformedOutputHaveUsefulErrors(script: String, expected: String) async throws {
         try await withCLI("while [ $# -gt 0 ]; do\nif [ \"$1\" = '--output-last-message' ]; then shift; output=$1; fi\nshift\ndone\n\(script)") { cli in
             do {

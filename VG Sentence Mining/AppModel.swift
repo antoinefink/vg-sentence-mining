@@ -45,7 +45,8 @@ import ScreenCaptureKit
     @Published private(set) var captureRecoveryNotice: String?
     @Published var error: String?
     @Published var selected: Dialogue?
-    @Published var selectedWord = ""
+    @Published private(set) var selectedToken: SpokenWord?
+    var selectedWord: String { selectedToken?.selectionText ?? "" }
     @Published var sentence = "" {
         didSet {
             guard sentence != oldValue, selected != nil else { return }
@@ -110,6 +111,7 @@ import ScreenCaptureKit
     private var voiceTestTask: Task<Void, Never>?
     private var voiceTestID = UUID()
     private var player: AVAudioPlayer?
+    private weak var voiceTestPlayer: AVAudioPlayer?
     private var wordPlayer: AVAudioPlayer?
     private var wordAudioTarget: String?
     private var timer: AnyCancellable?
@@ -454,7 +456,11 @@ import ScreenCaptureKit
     }
 
     func select(_ word: SpokenWord, in row: Dialogue) {
-        guard row.expiresAt > Date() else { return }
+        guard row.expiresAt > Date(), word.selectionText != nil else { return }
+        if selected == row, selectedToken == word {
+            if frames.isEmpty { loadFrames(for: row) }
+            return
+        }
         clearSelection()
         if !pronunciationModel.supports(row.language) {
             pronunciationModel = .gemini31Flash
@@ -462,16 +468,21 @@ import ScreenCaptureKit
         }
         now = Date()
         selected = row
-        selectedWord = word.text.trimmingCharacters(in: .punctuationCharacters)
+        selectedToken = word
         sentence = row.text
-        frames = media?.nearbyScreenshots(at: row.capturedAt).filter { $0.expiresAt > now } ?? []
-        frameIndex = frames.indices.min(by: { abs(frames[$0].date.timeIntervalSince(row.capturedAt)) < abs(frames[$1].date.timeIntervalSince(row.capturedAt)) }) ?? 0
+        loadFrames(for: row)
         updateExportStatus()
         explainSelection()
     }
 
+    private func loadFrames(for row: Dialogue) {
+        let date = Date()
+        frames = media?.nearbyScreenshots(at: row.capturedAt).filter { $0.expiresAt > date } ?? []
+        frameIndex = frames.indices.min(by: { abs(frames[$0].date.timeIntervalSince(row.capturedAt)) < abs(frames[$1].date.timeIntervalSince(row.capturedAt)) }) ?? 0
+    }
+
     func explainSelection() {
-        guard let selected, selected.expiresAt > Date() else { return }
+        guard let selected, selected.expiresAt > Date(), !translating else { return }
         let id = UUID(); translationID = id
         let word = selectedWord, text = sentence, executable = codexPath
         let initialDictionary = dictionaryForm, initialDefinition = definition, initialTranslation = sentenceTranslation
@@ -508,6 +519,7 @@ import ScreenCaptureKit
 
     func playClip() {
         guard let selected, let media else { return }
+        stopVoiceTest()
         do {
             wordPlayer?.stop()
             let url = try media.audioClip(start: selected.start, end: selected.end + 0.3, preRoll: 0.2)
@@ -518,9 +530,11 @@ import ScreenCaptureKit
 
     func saveReplicateKey(_ key: String) throws {
         try tokenStore.save(key)
+        stopVoiceTest()
+        if synthesizing { resetWordPronunciation() }
         hasReplicateToken = true
         showingPronunciationSetup = false
-        generatePronunciation()
+        if !hasCurrentWordAudio { generatePronunciation() }
     }
 
     func removeReplicateKey() {
@@ -562,6 +576,7 @@ import ScreenCaptureKit
 
     func playWordAudio() {
         guard hasCurrentWordAudio, let wordAudio else { return }
+        stopVoiceTest()
         do {
             player?.stop()
             wordPlayer?.stop()
@@ -586,6 +601,7 @@ import ScreenCaptureKit
                 wordPlayer?.stop()
                 player?.stop()
                 player = try AVAudioPlayer(data: audio)
+                voiceTestPlayer = player
                 player?.play()
                 voiceTestStatus = "Playing “\(word)” in \(language.name)."
             } catch is CancellationError {
@@ -597,6 +613,7 @@ import ScreenCaptureKit
 
     func stopVoiceTest() {
         voiceTestID = UUID(); voiceTestTask?.cancel()
+        voiceTestPlayer?.stop(); voiceTestPlayer = nil
         testingVoice = false; voiceTestStatus = nil
     }
 
@@ -715,7 +732,7 @@ import ScreenCaptureKit
         translationID = UUID(); translationTask?.cancel(); translating = false
         resetWordPronunciation()
         player?.stop(); player = nil
-        selected = nil; selectedWord = ""; sentence = ""; dictionaryForm = ""; definition = ""; sentenceTranslation = ""; frames = []; exportStatus = nil
+        selected = nil; selectedToken = nil; sentence = ""; dictionaryForm = ""; definition = ""; sentenceTranslation = ""; frames = []; exportStatus = nil
         do { try media?.clearPreview() } catch { self.error = error.localizedDescription }
     }
 

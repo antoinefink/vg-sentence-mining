@@ -135,15 +135,18 @@ struct ContentView: View {
                             }.font(.caption).foregroundStyle(.secondary)
                             WordFlowLayout(spacing: 3) {
                                 ForEach(Array(row.words.enumerated()), id: \.offset) { _, word in
-                                    Button {
-                                        followingLive = false
-                                        model.select(word, in: row)
-                                    } label: {
-                                        Text(word.text).font(.body).padding(.horizontal, 2).padding(.vertical, 2)
+                                    let label = Text(word.text).font(.body).padding(2)
+                                    if let term = word.selectionText {
+                                        Button {
+                                            followingLive = false
+                                            model.select(word, in: row)
+                                        } label: { label }
+                                        .buttonStyle(.plain)
+                                        .background(model.selected?.id == row.id && word == model.selectedToken ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 3))
+                                        .help("Show the meaning of \(term)")
+                                    } else {
+                                        label
                                     }
-                                    .buttonStyle(.plain)
-                                    .background(model.selected?.id == row.id && word.text.trimmingCharacters(in: .punctuationCharacters) == model.selectedWord ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 3))
-                                    .help("Show the meaning of \(word.text)")
                                 }
                             }
                         }

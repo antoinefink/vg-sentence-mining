@@ -86,6 +86,11 @@ public actor CodexTranslator {
                 let result: WordExplanation
                 do { result = try JSONDecoder().decode(WordExplanation.self, from: Data(contentsOf: output)) }
                 catch { throw MiningError.message("Codex returned an unreadable translation. Choose Regenerate English to retry.") }
+                guard [result.dictionaryForm, result.definition, result.sentenceTranslation].allSatisfy({
+                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }) else {
+                    throw MiningError.message("Codex returned an incomplete translation. Choose Regenerate English to retry.")
+                }
                 Self.logger.info("Translation succeeded: request=\(requestID, privacy: .public), elapsed=\(String(describing: started.duration(to: .now)), privacy: .public)")
                 return result
             } catch {

@@ -6,6 +6,10 @@ public struct SpokenWord: Identifiable, Equatable, Sendable {
     public var start: TimeInterval
     public var end: TimeInterval
     public var speaker: Int?
+    public var selectionText: String? {
+        let term = text.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        return term.contains { $0.isLetter || $0.isNumber } ? term : nil
+    }
     public init(text: String, start: TimeInterval, end: TimeInterval, speaker: Int? = nil) {
         self.text = text; self.start = start; self.end = end; self.speaker = speaker
     }

@@ -2,6 +2,14 @@ import Foundation
 import Testing
 @testable import MiningCore
 
+@Test func standalonePunctuationStaysInTheSentenceWithoutBecomingALookup() {
+    let tokens = ["—", "«", "Bonjour", "!", "»", "d’Artagnan,", "42.", "…", "   "]
+    let words = tokens.map { SpokenWord(text: $0, start: 0, end: 0.1) }
+    let row = Dialogue(words: words, capturedAt: Date(), language: .french)
+    #expect(row.text == tokens.joined(separator: " "))
+    #expect(row.words.compactMap(\.selectionText) == ["Bonjour", "d’Artagnan", "42"])
+}
+
 @Test func joinsWindowSeamsButSeparatesSpeakersAndSentences() {
     var assembler = TranscriptAssembler()
     let date = Date(timeIntervalSince1970: 1000)
