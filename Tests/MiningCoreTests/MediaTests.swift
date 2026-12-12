@@ -3,6 +3,19 @@ import Foundation
 import Testing
 @testable import MiningCore
 
+@Test @MainActor func newScreenshotsMatchTheSameInclusiveWindowAsStoredFrames() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-nearby-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = try SessionMedia(bufferDirectory: directory)
+    let start = Date()
+    let frames = try [-4.1, -4.0, -0.5, 0.0, 3.9, 4.0, 4.1].map {
+        try media.addScreenshot(Data([1]), date: start.addingTimeInterval($0))
+    }
+    let stored = media.nearbyScreenshots(at: start)
+    #expect(stored.map(\.id) == frames[1...5].map(\.id))
+    #expect(frames.filter { $0.isNear(start) }.map(\.id) == stored.map(\.id))
+}
+
 @Test @MainActor func extractsOriginalSamplesAcrossDiskChunksAndExpiresMedia() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vg-media-test-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: directory) }

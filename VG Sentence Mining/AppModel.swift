@@ -404,7 +404,11 @@ import ScreenCaptureKit
                 }
                 let stopError = try await capture.consume(events) { event in
                     switch event {
-                    case .screenshot(let data, let date): try media.addScreenshot(data, date: date)
+                    case .screenshot(let data, let date):
+                        let frame = try media.addScreenshot(data, date: date)
+                        if let selected, frame.isNear(selected.capturedAt) {
+                            loadFrames(for: selected, preservingChoice: true)
+                        }
                     case .audio(let packet):
                         let adjustment: CaptureAudioTimeline.Adjustment
                         do {
@@ -483,7 +487,7 @@ import ScreenCaptureKit
     func select(_ word: SpokenWord, in row: Dialogue) {
         guard row.expiresAt > Date(), word.selectionText != nil else { return }
         if selected == row, selectedToken == word {
-            if frames.isEmpty { loadFrames(for: row) }
+            if frames.isEmpty { loadFrames(for: row, preservingChoice: true) }
             return
         }
         clearSelection()
@@ -499,9 +503,14 @@ import ScreenCaptureKit
         explainSelection()
     }
 
-    private func loadFrames(for row: Dialogue) {
+    private func loadFrames(for row: Dialogue, preservingChoice: Bool = false) {
         let date = Date()
+        let chosenID = chosenFrame?.id
         frames = media?.nearbyScreenshots(at: row.capturedAt).filter { $0.expiresAt > date } ?? []
+        if preservingChoice, chosenID != nil || frameIndex < 0 {
+            frameIndex = frames.firstIndex { $0.id == chosenID } ?? -1
+            return
+        }
         frameIndex = frames.indices.min(by: { abs(frames[$0].date.timeIntervalSince(row.capturedAt)) < abs(frames[$1].date.timeIntervalSince(row.capturedAt)) }) ?? 0
     }
 

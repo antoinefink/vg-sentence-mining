@@ -7,6 +7,7 @@ public struct Screenshot: Identifiable {
     public let date: Date
     public let url: URL
     public var expiresAt: Date { date.addingTimeInterval(1800) }
+    public func isNear(_ timestamp: Date) -> Bool { abs(date.timeIntervalSince(timestamp)) <= 4 }
 }
 
 /// Owns only this app's temporary captures. Exported media belongs to the receiving collection.
@@ -100,7 +101,8 @@ public struct Screenshot: Identifiable {
         previewExpiresAt = nil
     }
 
-    public func addScreenshot(_ data: Data, date: Date) throws {
+    @discardableResult
+    public func addScreenshot(_ data: Data, date: Date) throws -> Screenshot {
         let url = root.appendingPathComponent("\(UUID().uuidString).jpg")
         // Idle captures repeat the JPEG every second. Give each frame an
         // independently expiring name without rewriting identical bytes.
@@ -111,7 +113,9 @@ public struct Screenshot: Identifiable {
             try write(data, to: url)
         }
         lastScreenshotData = data
-        screenshots.append(Screenshot(date: date, url: url))
+        let frame = Screenshot(date: date, url: url)
+        screenshots.append(frame)
+        return frame
     }
 
     public func appendAudio(_ samples: [Float], date: Date) throws {
@@ -163,7 +167,7 @@ public struct Screenshot: Identifiable {
 
     public func nearbyScreenshots(at date: Date) -> [Screenshot] {
         screenshots.filter {
-            abs($0.date.timeIntervalSince(date)) <= 4 && FileManager.default.isReadableFile(atPath: $0.url.path)
+            $0.isNear(date) && FileManager.default.isReadableFile(atPath: $0.url.path)
         }.sorted { $0.date < $1.date }
     }
 
