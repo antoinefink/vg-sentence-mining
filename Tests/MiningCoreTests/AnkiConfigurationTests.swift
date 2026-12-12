@@ -64,3 +64,23 @@ func suggestsExistingMiningDeckAndCustomMigakuType(language: GameLanguage) throw
         #expect(throws: MiningError.self) { try catalog.validate(target, fields: fields) }
     }
 }
+
+@Test func onlyMappedContentIsRequiredForAnkiWhileMeguriKeepsAllMedia() {
+    var configuration = AnkiNoteConfiguration(profileName: "Fixture", deckName: "Default", noteTypeName: "Basic",
+                                              mapping: [.wordAudio: "Front", .sentenceAudio: "Back", .screenshot: ""])
+    let blank = WordExplanation(dictionaryForm: "Wort", definition: "  ", sentenceTranslation: "\n")
+    let full = WordExplanation(dictionaryForm: "Wort", definition: "word", sentenceTranslation: "A word.")
+    func ready(_ destination: CardDestination, _ explanation: WordExplanation, frame: Bool) -> Bool {
+        destination.hasRequiredContent(sentence: "Ein Wort.", explanation: explanation, hasScreenshot: frame)
+    }
+    #expect(ready(.anki(configuration), blank, frame: false))
+    for role in [AnkiFieldRole.definition, .sentenceTranslation, .screenshot] {
+        configuration.mapping[role] = "Back"
+        #expect(!ready(.anki(configuration), blank, frame: false))
+        #expect(ready(.anki(configuration), full, frame: true))
+        configuration.mapping[role] = nil
+    }
+    #expect(!ready(.meguri, blank, frame: true))
+    #expect(!ready(.meguri, full, frame: false))
+    #expect(ready(.meguri, full, frame: true))
+}

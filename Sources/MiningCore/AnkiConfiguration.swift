@@ -88,6 +88,32 @@ public struct AnkiPreferences: Codable, Equatable, Sendable {
     }
 }
 
+public enum CardDestination: Sendable {
+    case anki(AnkiNoteConfiguration)
+    case meguri
+
+    private func includes(_ role: AnkiFieldRole) -> Bool {
+        switch self {
+        case .anki(let target): target.mapping[role]?.isEmpty == false
+        case .meguri: role != .dictionaryForm
+        }
+    }
+
+    public var needsScreenshot: Bool { includes(.screenshot) }
+
+    /// Word and sentence audio are mandatory for both destinations.
+    public func hasRequiredContent(sentence: String, explanation: WordExplanation, hasScreenshot: Bool) -> Bool {
+        func present(_ role: AnkiFieldRole, _ text: String) -> Bool {
+            !includes(role) || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return (!needsScreenshot || hasScreenshot)
+            && present(.sentence, sentence)
+            && present(.dictionaryForm, explanation.dictionaryForm)
+            && present(.definition, explanation.definition)
+            && present(.sentenceTranslation, explanation.sentenceTranslation)
+    }
+}
+
 public struct AnkiCatalog: Sendable {
     // Meguri's mining bridge serves the open collection without Anki profiles.
     public let profileName: String?

@@ -164,6 +164,51 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
         #expect((note["picture"] as! [[String: Any]])[0]["fields"] as? [String] == ["Back"])
     }
 
+    @Test(arguments: [["Front", "Front"], ["Front", " "], []])
+    func rejectsMalformedAnkiFieldLists(fields: [String]) async throws {
+        let network = session { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, try JSONSerialization.data(withJSONObject: ["result": fields, "error": NSNull()]))
+        }
+        await #expect(throws: MiningError.self) { try await AnkiClient(session: network).fields(noteType: "Basic") }
+    }
+
+    @Test(arguments: ["false", "true", "-1", "0", "1.25", "null", "123"])
+    func optionalAnkiContentAndNoteConfirmation(receipt: String) async throws {
+        let sent = Mutex<[Data]>([])
+        let network = session { request in
+            let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let result: Any
+            switch body["action"] as? String {
+            case "getActiveProfile": result = "Fixture"
+            case "deckNames": result = ["Default"]
+            case "modelFieldNames": result = ["Front", "Back"]
+            case "addNote":
+                sent.withLock { $0.append(request.httpBody!) }
+                return (response, Data("{\"result\":\(receipt),\"error\":null}".utf8))
+            default: throw MiningError.message("Unexpected action")
+            }
+            return (response, try JSONSerialization.data(withJSONObject: ["result": result, "error": NSNull()]))
+        }
+        let audio = try AudioFixture.wave(amplitude: 0.1)
+        let config = AnkiNoteConfiguration(profileName: "Fixture", deckName: "Default", noteTypeName: "Basic",
+                                           mapping: [.word: "Back", .dictionaryForm: "Back", .wordAudio: "Front", .sentenceAudio: "Back"])
+        do {
+            let id = try await AnkiClient(session: network).send(word: "Wort", sentence: "Ein Wort.",
+                explanation: .init(dictionaryForm: "Wort", definition: "", sentenceTranslation: ""),
+                screenshot: nil, sentenceAudio: audio, wordAudio: audio, configuration: config)
+            #expect(receipt == "123" && id == 123)
+        } catch is MiningError {
+            #expect(receipt != "123")
+        }
+        let payload = try #require(sent.withLock { $0.first })
+        let body = try JSONSerialization.jsonObject(with: payload) as! [String: Any]
+        let note = (body["params"] as! [String: Any])["note"] as! [String: Any]
+        #expect((note["picture"] as? [Any])?.isEmpty == true)
+        #expect((note["fields"] as? [String: String])?["Back"] == "<b>Wort</b>")
+    }
+
     @Test(arguments: [
         ("verwest", "verwesen", "Seine Leiche verwest in der Sonne.", "verwesen"),
         ("Häusern", "das Haus", "Wir wohnen in großen Häusern.", "das Haus"),

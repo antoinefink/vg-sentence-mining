@@ -168,10 +168,19 @@ import ScreenCaptureKit
               (try? catalog.validate(target, fields: fields)) != nil else { return nil }
         return target
     }
-    var canSend: Bool {
-        selected.map { $0.expiresAt > now } == true && hasExportDestination && chosenFrame != nil && hasCurrentWordAudio && !definition.isEmpty && !sentenceTranslation.isEmpty && !translating && !sending && exportStatus == nil
+    private var destination: CardDestination? {
+        if ankiCatalog?.isMeguri == true { return .meguri }
+        return ankiTargetForSelection.map(CardDestination.anki)
     }
-    var hasExportDestination: Bool { ankiCatalog?.isMeguri == true || ankiTargetForSelection != nil }
+    private var explanation: WordExplanation {
+        WordExplanation(dictionaryForm: dictionaryForm, definition: definition, sentenceTranslation: sentenceTranslation)
+    }
+    var canSend: Bool {
+        guard let selected, selected.expiresAt > now, hasCurrentWordAudio, !translating, !sending,
+              exportStatus == nil, let destination else { return false }
+        return destination.hasRequiredContent(sentence: sentence, explanation: explanation, hasScreenshot: chosenFrame != nil)
+    }
+    var hasExportDestination: Bool { destination != nil }
     var expiresIn: String {
         let seconds = max(0, Int(selected?.expiresAt.timeIntervalSince(now) ?? 0))
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
@@ -619,25 +628,29 @@ import ScreenCaptureKit
     }
 
     func exportCard() {
-        guard canSend, let catalog = ankiCatalog, let word = learningWord, let selected, let media, let frame = chosenFrame, let wordAudio else { return }
-        let target = ankiTargetForSelection
+        guard canSend, let catalog = ankiCatalog, let destination, let word = learningWord, let selected, let media, let wordAudio else { return }
+        let frame = destination.needsScreenshot ? chosenFrame : nil
         sending = true
         let text = sentence
-        let explanation = WordExplanation(dictionaryForm: dictionaryForm, definition: definition, sentenceTranslation: sentenceTranslation)
-        Task {
+        Task { [explanation] in
             defer { sending = false }
             do {
                 guard selected.expiresAt > Date() else { throw MiningError.message("This sentence has expired.") }
-                guard frame.expiresAt > Date() else { throw MiningError.message("The selected frame expired. Choose another frame.") }
+                let screenshot = try frame.map { frame in
+                    guard frame.expiresAt > Date() else { throw MiningError.message("The selected frame expired. Choose another frame.") }
+                    return try Data(contentsOf: frame.url)
+                }
                 let url = try media.audioClip(start: selected.start, end: selected.end + 0.3, preRoll: 0.2)
-                let audio = try Data(contentsOf: url), screenshot = try Data(contentsOf: frame.url)
+                let audio = try Data(contentsOf: url)
                 let client = AnkiClient()
                 let noteID: Int64
-                if catalog.isMeguri {
+                switch destination {
+                case .meguri:
+                    guard let screenshot else { throw MiningError.message("Choose a screenshot for Meguri.") }
                     noteID = try await client.sendToMeguri(word: word, sentence: text, explanation: explanation, screenshot: screenshot, sentenceAudio: audio, wordAudio: wordAudio)
-                } else if let target {
+                case .anki(let target):
                     noteID = try await client.send(word: word, sentence: text, explanation: explanation, screenshot: screenshot, sentenceAudio: audio, wordAudio: wordAudio, configuration: target)
-                } else { return }
+                }
                 sentWords[selected.id, default: []].insert(word)
                 if self.selected?.id == selected.id, learningWord == word { exportStatus = "Sent to \(catalog.appName) · note \(noteID)" }
             } catch { self.error = error.localizedDescription }

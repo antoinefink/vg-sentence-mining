@@ -17,7 +17,9 @@ public struct AnkiClient: Sendable {
     }
 
     public func fields(noteType: String) async throws -> [String] {
-        guard let fields = try await call("modelFieldNames", parameters: ["modelName": noteType]) as? [String], !fields.isEmpty else { throw MiningError.message("Anki returned an unexpected field list.") }
+        guard let fields = try await call("modelFieldNames", parameters: ["modelName": noteType]) as? [String],
+              !fields.isEmpty, fields.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+              Set(fields).count == fields.count else { throw MiningError.message("Anki returned an unexpected field list.") }
         return fields
     }
 
@@ -38,9 +40,12 @@ public struct AnkiClient: Sendable {
         return AnkiCatalog(profileName: profile, decks: allDecks, noteTypes: types)
     }
 
-    public func send(word: String, sentence: String, explanation: WordExplanation, screenshot: Data, sentenceAudio: Data, wordAudio: Data, configuration: AnkiNoteConfiguration) async throws -> Int64 {
+    public func send(word: String, sentence: String, explanation: WordExplanation, screenshot: Data?, sentenceAudio: Data, wordAudio: Data, configuration: AnkiNoteConfiguration) async throws -> Int64 {
         let fieldNames = try await fields(noteType: configuration.noteTypeName)
         try configuration.validate(fields: fieldNames)
+        guard CardDestination.anki(configuration).hasRequiredContent(sentence: sentence, explanation: explanation, hasScreenshot: screenshot?.isEmpty == false) else {
+            throw MiningError.message("Complete the fields selected in your Anki export settings.")
+        }
         guard try await decks().contains(configuration.deckName) else { throw MiningError.message("The selected Anki deck is missing. Refresh Anki in Settings.") }
         guard try await activeProfile() == configuration.profileName else { throw MiningError.message("Anki changed profiles. Refresh and select an export destination in Settings.") }
         let normalized = try await Self.normalize(wordAudio: wordAudio, sentenceAudio: sentenceAudio)
@@ -52,7 +57,11 @@ public struct AnkiClient: Sendable {
             guard let field = role.isAutomatic ? role.suggestedField(in: fieldNames) : configuration.mapping[role], !field.isEmpty else { continue }
             let content: String
             switch role {
-            case .word: content = CardHTML.escape(word)
+            case .word:
+                // Basic puts both roles on Back. Keep the formatted term only once.
+                if configuration.mapping[.dictionaryForm] == field,
+                   explanation.dictionaryForm.trimmingCharacters(in: .whitespacesAndNewlines) == word { continue }
+                content = CardHTML.escape(word)
             case .dictionaryForm: content = "<b>\(CardHTML.escape(explanation.dictionaryForm))</b>"
             case .definition: content = CardHTML.escape(explanation.definition)
             case .sentence: content = CardHTML.escape(sentence)
@@ -63,9 +72,10 @@ public struct AnkiClient: Sendable {
             let separator = values[field]?.isEmpty == false ? "<br>" : ""
             values[field, default: ""] += separator + content
         }
-        let pictures: [[String: Any]] = configuration.mapping[.screenshot].flatMap { field in
-            field.isEmpty ? nil : [["filename": "vg-\(id).jpg", "data": screenshot.base64EncodedString(), "fields": [field]]]
-        } ?? []
+        var pictures: [[String: Any]] = []
+        if let field = configuration.mapping[.screenshot], !field.isEmpty, let screenshot {
+            pictures.append(["filename": "vg-\(id).jpg", "data": screenshot.base64EncodedString(), "fields": [field]])
+        }
         let audio: [[String: Any]] = [
             ["filename": "vg-word-\(id).wav", "data": normalized.word.base64EncodedString(), "fields": [configuration.mapping[.wordAudio]!]],
             ["filename": "vg-sentence-\(id).wav", "data": normalized.sentence.base64EncodedString(), "fields": [configuration.mapping[.sentenceAudio]!]],
@@ -75,10 +85,11 @@ public struct AnkiClient: Sendable {
             "options": ["allowDuplicate": configuration.mapping[.sentence] == fieldNames.first], "tags": ["vg-sentence-mining"],
             "picture": pictures, "audio": audio,
         ]
-        guard let result = try await call("addNote", parameters: ["note": note]) as? NSNumber else {
+        guard let result = try await call("addNote", parameters: ["note": note]) as? NSNumber,
+              CFGetTypeID(result) != CFBooleanGetTypeID(), let noteID = Int64(exactly: result), noteID > 0 else {
             throw MiningError.message("Anki did not confirm that the note was added.")
         }
-        return result.int64Value
+        return noteID
     }
 
     public func sendToMeguri(word: String, sentence: String, explanation: WordExplanation,
