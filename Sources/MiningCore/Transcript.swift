@@ -72,8 +72,15 @@ public struct TranscriptAssembler: Sendable {
         return [".", "?", "!", "…"].contains(where: ending.hasSuffix)
     }
 
-    public mutating func expire(now: Date) {
-        rows.removeAll { $0.expiresAt <= now }
+    @discardableResult
+    public mutating func expire(now: Date) -> [UUID] {
+        var expired: [UUID] = []
+        rows.removeAll { row in
+            guard row.expiresAt <= now else { return false }
+            expired.append(row.id)
+            return true
+        }
+        return expired
     }
 }
 

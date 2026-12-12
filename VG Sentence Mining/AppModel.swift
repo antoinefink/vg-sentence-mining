@@ -86,7 +86,6 @@ import ScreenCaptureKit
             if hasReplicateToken { generatePronunciation() }
         }
     }
-    @Published var now = Date()
     @Published private(set) var ankiCatalog: AnkiCatalog?
     @Published private(set) var ankiTargets: [GameLanguage: AnkiNoteConfiguration] = [:]
     @Published private(set) var ankiFields: [String: [String]] = [:]
@@ -176,15 +175,11 @@ import ScreenCaptureKit
         WordExplanation(dictionaryForm: dictionaryForm, definition: definition, sentenceTranslation: sentenceTranslation)
     }
     var canSend: Bool {
-        guard let selected, selected.expiresAt > now, hasCurrentWordAudio, !translating, !sending,
+        guard let selected, selected.expiresAt > Date(), hasCurrentWordAudio, !translating, !sending,
               exportStatus == nil, let destination else { return false }
         return destination.hasRequiredContent(sentence: sentence, explanation: explanation, hasScreenshot: chosenFrame != nil)
     }
     var hasExportDestination: Bool { destination != nil }
-    var expiresIn: String {
-        let seconds = max(0, Int(selected?.expiresAt.timeIntervalSince(now) ?? 0))
-        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
-    }
 
     func loadModels() {
         guard canChangeTranscriptionModel else { return }
@@ -465,8 +460,13 @@ import ScreenCaptureKit
     private func append(_ words: [SpokenWord], sessionStart: Date) {
         guard !words.isEmpty else { return }
         assembler.append(words, sessionStart: sessionStart, language: language)
-        assembler.expire(now: Date())
-        rows = assembler.rows
+        updateTranscript(at: Date(), appended: true)
+    }
+
+    private func updateTranscript(at date: Date, appended: Bool = false) {
+        let expired = assembler.expire(now: date)
+        for id in expired { sentWords[id] = nil }
+        if appended || !expired.isEmpty { rows = assembler.rows }
     }
 
     func select(_ word: SpokenWord, in row: Dialogue) {
@@ -480,7 +480,6 @@ import ScreenCaptureKit
             pronunciationModel = .gemini31Flash
             languageStatus = "For \(row.language.name): Word pronunciation switched to \(pronunciationModel.name)."
         }
-        now = Date()
         selected = row
         selectedToken = word
         sentence = row.text
@@ -655,6 +654,7 @@ import ScreenCaptureKit
                 case .anki(let target):
                     noteID = try await client.send(word: word, sentence: text, explanation: explanation, screenshot: screenshot, sentenceAudio: audio, wordAudio: wordAudio, configuration: target)
                 }
+                guard rows.contains(where: { $0.id == selected.id }) else { return }
                 sentWords[selected.id, default: []].insert(word)
                 if self.selected?.id == selected.id, learningWord == word { exportStatus = "Sent to \(catalog.appName) · note \(noteID)" }
             } catch { self.error = error.localizedDescription }
@@ -765,16 +765,7 @@ import ScreenCaptureKit
     }
 
     private func expire(at date: Date) {
-        if selected != nil { now = date }
-        let previousCount = assembler.rows.count
-        assembler.expire(now: date)
-        if assembler.rows.count != previousCount {
-            rows = assembler.rows
-        }
-        if !sentWords.isEmpty {
-            let activeIDs = Set(rows.map(\.id))
-            sentWords = sentWords.filter { activeIDs.contains($0.key) }
-        }
+        updateTranscript(at: date)
         if let selected, selected.expiresAt <= date {
             clearSelection()
             status = "The selected sentence expired from the 30-minute buffer."

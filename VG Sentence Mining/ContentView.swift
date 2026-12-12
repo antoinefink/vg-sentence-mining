@@ -244,7 +244,11 @@ private struct WordInspector: View {
                         }
                     }
                     Spacer()
-                    Text(model.expiresIn).font(.caption).monospacedDigit().foregroundStyle(.secondary).help("Time left in the 30-minute buffer")
+                    TimelineView(.periodic(from: selected.capturedAt, by: 1)) { context in
+                        let seconds = max(0, Int(ceil(selected.expiresAt.timeIntervalSince(context.date))))
+                        Text(String(format: "%02d:%02d", seconds / 60, seconds % 60))
+                    }
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary).help("Time left in the 30-minute buffer")
                     Button { model.dismissSelection() } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).accessibilityLabel("Close word preview")
                 }.padding(.horizontal, 20).padding(.vertical, 12)
                 ScrollView {

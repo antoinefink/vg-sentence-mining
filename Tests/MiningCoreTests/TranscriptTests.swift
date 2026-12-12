@@ -25,10 +25,13 @@ import Testing
     var assembler = TranscriptAssembler()
     let date = Date(timeIntervalSince1970: 1000)
     assembler.append([.init(text: "Hola.", start: 0, end: 1)], sessionStart: date, language: .spanish)
-    assembler.expire(now: date.addingTimeInterval(1799))
+    let id = assembler.rows.first?.id
+    #expect(assembler.expire(now: date.addingTimeInterval(1799)).isEmpty)
     #expect(assembler.rows.count == 1)
-    assembler.expire(now: date.addingTimeInterval(1800))
+    let expired = assembler.expire(now: date.addingTimeInterval(1800))
+    #expect(expired.count == 1 && expired.first == id)
     #expect(assembler.rows.isEmpty)
+    #expect(assembler.expire(now: date.addingTimeInterval(1801)).isEmpty)
 }
 
 @Test func overlappingWindowsDoNotRepeatWordsButKeepRealRepetitions() {
