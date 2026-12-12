@@ -11,6 +11,7 @@ public actor LocalSpeechEngine {
     private var audioBuffer = RecognitionAudioBuffer()
     private var stitcher = WindowStitcher()
     private var diarizerOffset: Double = 0
+    private var previousSpeakers: SpeakerWindow?
     private var language: GameLanguage = .german
     private var preparedModelDirectory: URL?
     private let rate = 16000
@@ -61,7 +62,7 @@ public actor LocalSpeechEngine {
 
     public func discardSession() {
         audioBuffer.reset()
-        stitcher = WindowStitcher(); diarizerOffset = 0
+        stitcher = WindowStitcher(); diarizerOffset = 0; previousSpeakers = nil
         diarizer?.reset()
     }
 
@@ -69,8 +70,13 @@ public actor LocalSpeechEngine {
         guard let diarizer, recognizer != nil else { throw MiningError.message("Load the local models first.") }
         try audioBuffer.append(audio)
         if Double(audioBuffer.totalSamples) / Double(rate) - diarizerOffset >= 1800 {
+            // Inference can still be draining audio from before this reset.
+            let boundary = Double(audioBuffer.totalSamples - audio.count) / Double(rate)
+            try diarizer.finalizeSession()
+            previousSpeakers = SpeakerWindow(speakers: diarizer.timeline.speakers, offset: diarizerOffset,
+                                             start: Double(audioBuffer.retainedStart) / Double(rate), end: boundary)
             diarizer.reset()
-            diarizerOffset = Double(audioBuffer.totalSamples - audio.count) / Double(rate)
+            diarizerOffset = boundary
         }
         try diarizer.addAudio(audio, sourceSampleRate: Double(rate))
         _ = try diarizer.process()
@@ -111,21 +117,17 @@ public actor LocalSpeechEngine {
     private func recognize(_ window: RecognitionAudioBuffer.Window, glossary: [String]) async throws -> [SpokenWord] {
         guard let diarizer else { return [] }
         let start = Double(window.startSample) / Double(rate)
-        let cutoff = Double(window.endSample) / Double(rate) - (window.isFinal ? 0 : 0.5)
-        let segments = diarizer.timeline.speakers.values.flatMap { $0.finalizedSegments + $0.tentativeSegments }
-        let speakerOffset = diarizerOffset
+        let end = Double(window.endSample) / Double(rate)
+        let cutoff = end - (window.isFinal ? 0 : 0.5)
+        if start > diarizerOffset + SpeakerWindow.tolerance { previousSpeakers = nil }
+        let speakers = SpeakerWindow(speakers: diarizer.timeline.speakers, offset: diarizerOffset,
+                                     start: start, end: end, previous: previousSpeakers)
         let decoded = try await transcribe(window.samples, language: language, glossary: glossary)
-        var words: [SpokenWord] = []
-        for timing in decoded {
+        let words = decoded.map { timing in
             let wordStart = start + timing.start
             let wordEnd = start + timing.end
-            let overlapping = segments.map { segment in
-                (segment.speakerIndex, max(0, min(wordEnd, speakerOffset + Double(segment.endTime)) - max(wordStart, speakerOffset + Double(segment.startTime))))
-            }.filter { $0.1 > 0 }.max { $0.1 < $1.1 }
-            let nearest = segments.map { segment in
-                (segment.speakerIndex, max(0, max(speakerOffset + Double(segment.startTime) - wordEnd, wordStart - speakerOffset - Double(segment.endTime))))
-            }.filter { $0.1 <= 0.6 }.min { $0.1 < $1.1 }
-            words.append(SpokenWord(text: timing.text, start: wordStart, end: wordEnd, speaker: overlapping?.0 ?? nearest?.0))
+            return SpokenWord(text: timing.text, start: wordStart, end: wordEnd,
+                              speaker: speakers.speaker(start: wordStart, end: wordEnd))
         }
         return stitcher.append(words, through: cutoff)
     }

@@ -11,7 +11,7 @@ public struct RecognitionAudioBuffer: Sendable {
 
     private let sampleRate: Int
     private var samples: [Float] = []
-    private var retainedStart: Int { totalSamples - samples.count }
+    public var retainedStart: Int { totalSamples - samples.count }
     private var acknowledgedEnd = 0
     private var finalAcknowledgedEnd = 0
     public private(set) var totalSamples = 0
