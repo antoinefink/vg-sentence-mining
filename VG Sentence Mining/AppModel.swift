@@ -396,7 +396,7 @@ import ScreenCaptureKit
                         try? await capture.stop()
                     }
                 }
-                for try await event in events {
+                let stopError = try await capture.consume(events) { event in
                     switch event {
                     case .screenshot(let data, let date): try media.addScreenshot(data, date: date)
                     case .audio(let packet):
@@ -426,12 +426,14 @@ import ScreenCaptureKit
                         }
                     }
                 }
+                stopping = true
                 recognitionRunning = false
                 await recognitionTask?.value
                 if let recognitionError { throw recognitionError }
                 append(try await speech.finish(glossary: activeGlossaryTerms), sessionStart: media.sessionStart ?? Date())
                 try media.flush()
                 status = "Capture stopped. Recent dialogue expires after 30 minutes."
+                if let stopError { self.error = stopError.localizedDescription }
             } catch {
                 recognitionRunning = false
                 recognitionTask?.cancel()

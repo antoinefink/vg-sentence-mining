@@ -14,6 +14,11 @@ enum CaptureEvent: Sendable {
     case screenshot(Data, Date)
 }
 
+private struct StreamStopped: Error {
+    let output: ObjectIdentifier
+    let error: Error?
+}
+
 @MainActor final class CaptureService {
     private var active: (stream: SCStream, output: CaptureOutput)?
 
@@ -43,11 +48,28 @@ enum CaptureEvent: Sendable {
         return events
     }
 
+    /// Once ScreenCaptureKit has stopped, the audio already received is still
+    /// valid. Let the caller finish recognition before reporting the reason.
+    func consume(_ events: AsyncThrowingStream<CaptureEvent, Error>,
+                 receive: @MainActor (CaptureEvent) async throws -> Void) async throws -> Error? {
+        do {
+            for try await event in events { try await receive(event) }
+            return nil
+        } catch let stop as StreamStopped {
+            if let active, ObjectIdentifier(active.output) == stop.output { self.active = nil }
+            return stop.error
+        }
+    }
+
     func stop() async throws {
         guard let session = active else { return }
         active = nil
         defer { session.output.finish() }
-        try await session.stream.stopCapture()
+        do { try await session.stream.stopCapture() }
+        catch let error as SCStreamError where error.code == .userStopped || error.code == .attemptToStopStreamState {
+            // Stop Sharing can race the app's Stop button while packets drain.
+            return
+        }
     }
 }
 
@@ -68,19 +90,29 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         self.continuation = continuation
     }
 
-    func finish(error: Error? = nil) {
+    func finish(externalStop: Error? = nil) {
         // Keep this output alive until samples queued before stop have drained.
         queue.async {
+            var failure: Error?
             do { try self.finishAudio() }
-            catch let drainError { self.continuation.finish(throwing: error ?? drainError); return }
-            self.continuation.finish(throwing: error)
+            catch { failure = error }
+            if let externalStop {
+                switch (externalStop as? SCStreamError)?.code {
+                case .userStopped: break
+                case .systemStoppedStream:
+                    failure = failure ?? MiningError.message("macOS stopped sharing the game window. Start a new capture to continue.")
+                default: failure = externalStop
+                }
+                failure = StreamStopped(output: ObjectIdentifier(self), error: failure)
+            }
+            self.continuation.finish(throwing: failure)
         }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         let error = error as NSError
-        logger.error("ScreenCaptureKit stopped: domain=\(error.domain, privacy: .public), code=\(error.code, privacy: .public)")
-        finish(error: error)
+        logger.notice("ScreenCaptureKit stopped: domain=\(error.domain, privacy: .public), code=\(error.code, privacy: .public)")
+        finish(externalStop: error)
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
