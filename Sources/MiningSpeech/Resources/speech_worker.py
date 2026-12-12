@@ -133,6 +133,12 @@ def normalized_words(text: str, words: list[dict], duration: float) -> list[dict
         end = min(duration, max(start + minimum, min(end, start + maximum)))
         if i == first_word:
             output.extend({"text": mark, "start": start, "end": end} for mark in tokens[:first_word])
+        elif spans[i - 1][0] == spans[i - 1][1]:
+            # Opening marks belong to the next word, even across a long pause.
+            for mark in reversed(output):
+                if mark["text"] not in {"¿", "¡", "(", "[", "{", "«", "‹", "„"}:
+                    break
+                mark.update(start=start, end=end)
         output.append({"text": token, "start": start, "end": end})
     return output
 

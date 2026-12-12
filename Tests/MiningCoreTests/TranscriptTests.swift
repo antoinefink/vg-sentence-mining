@@ -10,6 +10,25 @@ import Testing
     #expect(row.words.compactMap(\.selectionText) == ["Bonjour", "d’Artagnan", "42"])
 }
 
+@Test func alignedStandaloneMarksStayWithTheirSentenceAcrossWindows() {
+    let tokens = ["«", "Bonjour", "!", "»"].map { SpokenWord(text: $0, start: 1, end: 1.4) }
+    let next = SpokenWord(text: "Encore.", start: 1.5, end: 1.8)
+    var stitcher = WindowStitcher()
+    var assembler = TranscriptAssembler()
+    let date = Date()
+    assembler.append(stitcher.append(tokens, through: 1.4), sessionStart: date, language: .french)
+    assembler.append(stitcher.append(tokens + [next], through: 2), sessionStart: date, language: .french)
+    #expect(assembler.rows.map(\.text) == ["« Bonjour ! »", "Encore."])
+    #expect(assembler.rows.first?.words.compactMap(\.selectionText) == ["Bonjour"])
+}
+
+@Test func bothQuotesSurviveWhenTheyShareAWordInterval() {
+    let tokens = ["\"", "Ja", "!", "\""].map { SpokenWord(text: $0, start: 0, end: 0.3) }
+    let following = ["«", "Nein", "!", "»"].map { SpokenWord(text: $0, start: 0.3, end: 0.6) }
+    var assembler = TranscriptAssembler()
+    assembler.append(tokens + following, sessionStart: Date(), language: .german)
+    #expect(assembler.rows.map(\.text) == ["\" Ja ! \"", "« Nein ! »"])
+}
 @Test func joinsWindowSeamsButSeparatesSpeakersAndSentences() {
     var assembler = TranscriptAssembler()
     let date = Date(timeIntervalSince1970: 1000)
@@ -19,6 +38,26 @@ import Testing
     assembler.append([first, second, .init(text: "Warum?", start: 1.2, end: 2, speaker: 1)], sessionStart: date, language: .german)
     #expect(assembler.rows.map(\.text) == ["Ich warte.", "Warum?"])
     #expect(assembler.rows[0].words.count == 2)
+}
+
+@Test func retokenizingASentenceEndingDoesNotDoubleItsPunctuation() {
+    let date = Date()
+    var assembler = TranscriptAssembler()
+    var stitcher = WindowStitcher()
+    let initial = [SpokenWord(text: "Bonjour!", start: 1, end: 1.4)]
+    let repeated = ["Bonjour", "!"].map { SpokenWord(text: $0, start: 1, end: 1.4) }
+    assembler.append(stitcher.append(initial, through: 1.5), sessionStart: date, language: .french)
+    assembler.append(stitcher.append(repeated, through: 2), sessionStart: date, language: .french)
+    #expect(assembler.rows.map(\.text) == ["Bonjour!"])
+}
+
+@Test func sentenceLengthLimitNeverStrandsAnAlignedMark() {
+    var words = (0..<16).map { SpokenWord(text: "a", start: Double($0), end: Double($0 + 1)) }
+    words.append(SpokenWord(text: "!", start: 15, end: 16))
+    var assembler = TranscriptAssembler()
+    assembler.append(words, sessionStart: Date(), language: .french)
+    #expect(assembler.rows.count == 1)
+    #expect(assembler.rows.first?.text.hasSuffix("a !") == true)
 }
 
 @Test func expiresAtThirtyMinutesIncludingSelectedDraftSource() {

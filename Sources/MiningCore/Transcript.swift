@@ -6,8 +6,11 @@ public struct SpokenWord: Identifiable, Equatable, Sendable {
     public var start: TimeInterval
     public var end: TimeInterval
     public var speaker: Int?
+    private static let leadingAndTrailingMarks = CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines)
+    var bareText: String { text.trimmingCharacters(in: Self.leadingAndTrailingMarks) }
+    var matchingText: String { bareText.lowercased() }
     public var selectionText: String? {
-        let term = text.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        let term = bareText
         return term.contains { $0.isLetter || $0.isNumber } ? term : nil
     }
     public init(text: String, start: TimeInterval, end: TimeInterval, speaker: Int? = nil) {
@@ -45,20 +48,22 @@ public struct TranscriptAssembler: Sendable {
     public mutating func append(_ words: [SpokenWord], sessionStart: Date, language: GameLanguage) {
         for word in words.sorted(by: { $0.start < $1.start }) {
             guard !word.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            let normalized = word.text.trimmingCharacters(in: .punctuationCharacters).lowercased()
-            let repeatedWindowWord = rows.suffix(2).flatMap(\.words).suffix(8).contains { previous in
+            // Separate marks, including both quotes in a pair, may all share
+            // a single spoken word's interval. Only deduplicate lexical tokens.
+            let normalized = word.matchingText
+            let repeatedWindowWord = !normalized.isEmpty && rows.suffix(2).flatMap(\.words).suffix(8).contains { previous in
                 let overlap = min(previous.end, word.end) - max(previous.start, word.start)
                 let shorter = min(previous.end - previous.start, word.end - word.start)
                 let sameInterval = abs(previous.start - word.start) < 0.001 && abs(previous.end - word.end) < 0.001
-                return previous.text.trimmingCharacters(in: .punctuationCharacters).lowercased() == normalized
+                return previous.matchingText == normalized
                     && (sameInterval || (overlap >= 0.08 && overlap >= shorter * 0.25))
                     && (previous.speaker == nil || word.speaker == nil || previous.speaker == word.speaker)
             }
             if repeatedWindowWord { continue }
+            let previous = rows.last?.words.last
+            let sameWordMark = normalized.isEmpty && previous?.start == word.start && previous?.end == word.end
             if let last = rows.last,
-               word.start - last.end < 1.5,
-               last.end - last.start < 16,
-               !endsSentence(last.text) {
+               sameWordMark || (word.start - last.end < 1.5 && last.end - last.start < 16 && !endsSentence(last.text)) {
                 rows[rows.count - 1].words.append(word)
             } else {
                 rows.append(Dialogue(words: [word], capturedAt: sessionStart.addingTimeInterval(word.start), language: language))
@@ -66,9 +71,10 @@ public struct TranscriptAssembler: Sendable {
         }
     }
 
+    private static let closingMarks = CharacterSet(charactersIn: "\"'“”‘’«»‹›„)]}").union(.whitespacesAndNewlines)
+
     private func endsSentence(_ text: String) -> Bool {
-        let closingMarks = CharacterSet(charactersIn: "\"'“”‘’«»‹›„)]}")
-        let ending = text.trimmingCharacters(in: closingMarks.union(.whitespacesAndNewlines))
+        let ending = text.trimmingCharacters(in: Self.closingMarks)
         return [".", "?", "!", "…"].contains(where: ending.hasSuffix)
     }
 

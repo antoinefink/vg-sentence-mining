@@ -149,6 +149,13 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual({(w["start"], w["end"]) for w in words}, {(2.4, 2.8)})
         self.assertEqual(worker.normalized_words("! ...", [], 3), [])
 
+    def test_opening_marks_take_the_next_word_time_inside_a_window(self):
+        raw = [{"text": "Oui", "start": 0.1, "end": 0.45},
+               {"text": "Bonjour", "start": 4.0, "end": 4.2}]
+        words = worker.normalized_words("Oui. « Bonjour ! »", raw, 5)
+        self.assertEqual([word["text"] for word in words], ["Oui.", "«", "Bonjour", "!", "»"])
+        self.assertEqual({(word["start"], word["end"]) for word in words[1:]}, {(4.0, 4.2)})
+
     def test_missing_onsets_preserve_valid_ends(self):
         raw = [{"text": "A", "start": 0.1, "end": 0.5}, {"text": "B", "end": 0.9},
                {"text": "C", "end": 1.3}]

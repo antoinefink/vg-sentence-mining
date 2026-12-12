@@ -1,6 +1,26 @@
 import Testing
 @testable import MiningCore
 
+@Test func distinctStandaloneMarksCannotAnchorOverNewWords() {
+    var stitcher = WindowStitcher()
+    _ = stitcher.append([.init(text: "!", start: 0.6, end: 1.1)], through: 1.2)
+    let next = [SpokenWord(text: "Ah", start: 1, end: 1.4), SpokenWord(text: "?", start: 1, end: 1.4)]
+    #expect(stitcher.append(next, through: 2) == next)
+}
+
+@Test func retokenizedMarksStayWithTheAnchoredWordDespiteTimestampDrift() {
+    let first = [SpokenWord(text: "Bonjour!»", start: 1.0, end: 1.4)]
+    let split = ["Bonjour", "!", "»"].map { SpokenWord(text: $0, start: 1.02, end: 1.47) }
+    let next = SpokenWord(text: "Encore.", start: 1.6, end: 2)
+    var stitcher = WindowStitcher()
+    _ = stitcher.append(first, through: 1.5)
+    #expect(stitcher.append(split + [next], through: 2) == [next])
+
+    var reverse = WindowStitcher()
+    _ = reverse.append(split, through: 1.5)
+    let revised = SpokenWord(text: "Bonjour!»", start: 1.05, end: 1.55)
+    #expect(reverse.append([revised, next], through: 2) == [next])
+}
 @Test func repeatedSingleWordWithoutTemporalOverlapDoesNotAnchor() {
     var stitcher = WindowStitcher()
     _ = stitcher.append([.init(text: "Ja.", start: 3, end: 3.3)], through: 3.3)
