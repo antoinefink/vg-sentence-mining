@@ -48,3 +48,19 @@ func suggestsExistingMiningDeckAndCustomMigakuType(language: GameLanguage) throw
     configuration.mapping[.definition] = "Deleted field"
     #expect(throws: MiningError.self) { try configuration.validate(fields: ["Front", "Back"]) }
 }
+
+@Test func ankiDestinationMustStillExistInTheCurrentCatalog() throws {
+    let fields = ["Front", "Back"]
+    let target = AnkiNoteConfiguration(profileName: "Fixture", deckName: "Default", noteTypeName: "Basic",
+                                       mapping: AnkiNoteConfiguration.suggestedMapping(fields: fields))
+    let current = AnkiCatalog(profileName: "Fixture", decks: ["Default"], noteTypes: ["Basic"])
+    try current.validate(target, fields: fields)
+    for catalog in [
+        AnkiCatalog(profileName: "Other", decks: ["Default"], noteTypes: ["Basic"]),
+        AnkiCatalog(profileName: "Fixture", decks: [], noteTypes: ["Basic"]),
+        AnkiCatalog(profileName: "Fixture", decks: ["Default"], noteTypes: []),
+        AnkiCatalog(profileName: nil, decks: [], noteTypes: [])
+    ] {
+        #expect(throws: MiningError.self) { try catalog.validate(target, fields: fields) }
+    }
+}

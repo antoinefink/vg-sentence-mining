@@ -93,7 +93,8 @@ import ScreenCaptureKit
     @Published private(set) var refreshingAnki = false
     @Published private(set) var loadingAnkiFields: Set<GameLanguage> = []
     @Published private(set) var ankiError: String?
-    @Published private(set) var settingsStatus: String?
+    @Published private(set) var ankiConfigurationErrors: [GameLanguage: String] = [:]
+    @Published private(set) var savedAnkiLanguage: GameLanguage?
     @Published var codexPath = UserDefaults.standard.string(forKey: "codexPath") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".bun/bin/codex").path
     private let speech = LocalSpeechEngine()
     private var activeGlossaryTerms: [String] = []
@@ -163,8 +164,8 @@ import ScreenCaptureKit
     var ankiTargetForSelection: AnkiNoteConfiguration? {
         guard let selected, let catalog = ankiCatalog, let profile = catalog.profileName,
               let target = ankiPreferences.configuration(profile: profile, language: selected.language),
-              let fields = ankiFields[target.noteTypeName], catalog.decks.contains(target.deckName),
-              (try? target.validate(fields: fields)) != nil else { return nil }
+              let fields = ankiFields[target.noteTypeName],
+              (try? catalog.validate(target, fields: fields)) != nil else { return nil }
         return target
     }
     var canSend: Bool {
@@ -645,7 +646,8 @@ import ScreenCaptureKit
 
     func refreshAnki() {
         guard !refreshingAnki else { return }
-        refreshingAnki = true; ankiError = nil; settingsStatus = nil
+        refreshingAnki = true; ankiError = nil; savedAnkiLanguage = nil
+        ankiConfigurationErrors.removeAll()
         ankiFieldRequests.removeAll()
         loadingAnkiFields.removeAll()
         Task {
@@ -659,20 +661,28 @@ import ScreenCaptureKit
                 }
                 var targets = ankiTargets.filter { $0.value.profileName == profile }
                 var fieldsByType: [String: [String]] = [:]
+                var failedTypes: [String: String] = [:]
+                var errors: [GameLanguage: String] = [:]
                 let languages = Set(enabledLanguages + rows.map(\.language))
                 for language in GameLanguage.allCases where languages.contains(language) {
                     let stored = ankiPreferences.configuration(profile: profile, language: language)
                     var target = targets[language] ?? stored ?? .suggested(profile: profile, language: language, decks: catalog.decks, noteTypes: catalog.noteTypes)
-                    if !target.noteTypeName.isEmpty, catalog.noteTypes.contains(target.noteTypeName) {
-                        let fields: [String]
-                        if let cached = fieldsByType[target.noteTypeName] { fields = cached }
-                        else { fields = try await client.fields(noteType: target.noteTypeName); fieldsByType[target.noteTypeName] = fields }
-                        if target.mapping.isEmpty { target.mapping = AnkiNoteConfiguration.suggestedMapping(fields: fields) }
+                    // Export keeps using the saved type while Settings edits a draft.
+                    for type in [target.noteTypeName, stored?.noteTypeName].compactMap({ $0 }) where catalog.noteTypes.contains(type) {
+                        if fieldsByType[type] == nil, failedTypes[type] == nil {
+                            do { fieldsByType[type] = try await client.fields(noteType: type) }
+                            catch { failedTypes[type] = "Could not read fields for “\(type)”. \(error.localizedDescription)" }
+                        }
+                        if let failure = failedTypes[type] { errors[language] = failure }
+                    }
+                    if target.mapping.isEmpty, let fields = fieldsByType[target.noteTypeName] {
+                        target.mapping = AnkiNoteConfiguration.suggestedMapping(fields: fields)
                     }
                     targets[language] = target
                 }
                 guard try await client.activeProfile() == profile else { throw MiningError.message("Anki changed profiles. Refresh to reconnect.") }
                 ankiCatalog = catalog; ankiTargets = targets; ankiFields = fieldsByType
+                ankiConfigurationErrors = errors
             } catch {
                 ankiCatalog = nil
                 ankiError = error.localizedDescription
@@ -683,7 +693,7 @@ import ScreenCaptureKit
     func updateAnkiConfiguration(_ configuration: AnkiNoteConfiguration, for language: GameLanguage) {
         let previousType = ankiTargets[language]?.noteTypeName
         var updated = configuration
-        settingsStatus = nil; ankiError = nil
+        savedAnkiLanguage = nil; ankiConfigurationErrors[language] = nil
         if previousType == updated.noteTypeName { ankiTargets[language] = updated; return }
         updated.mapping = [:]; ankiTargets[language] = updated
         let id = UUID(); ankiFieldRequests[language] = id
@@ -699,31 +709,32 @@ import ScreenCaptureKit
                 var target = ankiTargets[language]!
                 target.mapping = AnkiNoteConfiguration.suggestedMapping(fields: fields)
                 ankiFields[target.noteTypeName] = fields; ankiTargets[language] = target
-            } catch { if ankiFieldRequests[language] == id { ankiError = error.localizedDescription } }
+            } catch { if ankiFieldRequests[language] == id { ankiConfigurationErrors[language] = error.localizedDescription } }
         }
     }
 
     func suggestAnkiMapping(for language: GameLanguage) {
         guard var target = ankiTargets[language], let fields = ankiFields[target.noteTypeName] else { return }
         target.mapping = AnkiNoteConfiguration.suggestedMapping(fields: fields)
-        ankiTargets[language] = target; settingsStatus = nil
+        ankiTargets[language] = target; savedAnkiLanguage = nil; ankiConfigurationErrors[language] = nil
     }
 
-    func saveAnkiSettings() {
+    func saveAnkiSettings(for language: GameLanguage) {
         do {
-            guard !refreshingAnki, loadingAnkiFields.isEmpty else { throw MiningError.message("Wait for Anki discovery to finish before saving.") }
-            var preferences = ankiPreferences
-            for (language, target) in ankiTargets where enabledLanguages.contains(language) {
-                try target.validate(fields: ankiFields[target.noteTypeName] ?? [])
-                preferences.set(target, for: language)
+            guard !refreshingAnki, !loadingAnkiFields.contains(language) else { throw MiningError.message("Wait for Anki discovery to finish before saving.") }
+            guard enabledLanguages.contains(language), let catalog = ankiCatalog, let target = ankiTargets[language] else {
+                throw MiningError.message("Refresh Anki and choose an export destination.")
             }
+            try catalog.validate(target, fields: ankiFields[target.noteTypeName] ?? [])
+            var preferences = ankiPreferences
+            preferences.set(target, for: language)
             let data = try JSONEncoder().encode(preferences)
             UserDefaults.standard.set(data, forKey: "ankiExportConfigurations")
             ankiPreferences = preferences
             objectWillChange.send()
-            settingsStatus = "Settings saved."
-            ankiError = nil
-        } catch { ankiError = error.localizedDescription; settingsStatus = nil }
+            savedAnkiLanguage = language
+            ankiConfigurationErrors[language] = nil
+        } catch { ankiConfigurationErrors[language] = error.localizedDescription; savedAnkiLanguage = nil }
     }
 
     func dismissSelection() { clearSelection() }

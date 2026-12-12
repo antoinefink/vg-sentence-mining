@@ -95,4 +95,14 @@ public struct AnkiCatalog: Sendable {
     public let noteTypes: [String]
     public var isMeguri: Bool { profileName == nil }
     public var appName: String { isMeguri ? "Meguri" : "Anki" }
+
+    public func validate(_ target: AnkiNoteConfiguration, fields: [String]) throws {
+        guard target.profileName == profileName else {
+            throw MiningError.message("Anki changed profiles. Refresh to reconnect.")
+        }
+        guard decks.contains(target.deckName), noteTypes.contains(target.noteTypeName) else {
+            throw MiningError.message("Choose an available Anki deck and note type.")
+        }
+        try target.validate(fields: fields)
+    }
 }

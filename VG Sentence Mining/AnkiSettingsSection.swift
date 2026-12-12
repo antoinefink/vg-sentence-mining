@@ -47,10 +47,10 @@ struct AnkiSettingsSection: View {
                         .disabled(model.refreshingAnki)
                 }
                 Section {
-                    Button("Save export settings", action: model.saveAnkiSettings)
-                        .disabled(model.refreshingAnki || !model.loadingAnkiFields.isEmpty)
-                    if let status = model.settingsStatus { Text(status).foregroundStyle(.secondary) }
-                    if let error = model.ankiError { errorLabel(error) }
+                    Button("Save export settings") { model.saveAnkiSettings(for: language) }
+                        .disabled(model.refreshingAnki || model.loadingAnkiFields.contains(language))
+                    if model.savedAnkiLanguage == language { Text("Settings saved.").foregroundStyle(.secondary) }
+                    if let error = model.ankiConfigurationErrors[language] { errorLabel(error) }
                 }
             }
         }
