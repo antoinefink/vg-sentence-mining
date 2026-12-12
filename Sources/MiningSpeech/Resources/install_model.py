@@ -8,6 +8,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import sys
 import time
 
@@ -86,6 +88,26 @@ def reuse_cohere(path, repository, revision):
     return False
 
 
+def check_cohere_space(folder):
+    # A verified Handy link needs no second copy. Only a fresh download
+    # needs room for the entire model on the destination volume.
+    folder.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(folder).free
+    if free >= COHERE_SIZE:
+        return
+    cache = folder / ".cache/huggingface/download"
+    partial = 0
+    for path in cache.glob("*.incomplete"):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_size <= COHERE_SIZE:
+            partial = max(partial, info.st_size)
+    if free + partial < COHERE_SIZE:
+        raise OSError(errno.ENOSPC, "Not enough space to download the Cohere model.")
+
+
 def download(destination, model):
     runtime = destination / "SpeechRuntime"
     os.environ.update(HF_HUB_DISABLE_IMPLICIT_TOKEN="1", HF_HUB_DISABLE_XET="1",
@@ -99,8 +121,11 @@ def download(destination, model):
         site = folder / filename if filename else folder
         entries[name] = {"path": str(site.relative_to(destination / "Models")),
                          "repository": repository, "revision": revision}
-        if name == "cohere-transcribe-2.0" and reuse_cohere(site, repository, revision):
-            continue
+        is_cohere = name == "cohere-transcribe-2.0"
+        if is_cohere:
+            if reuse_cohere(site, repository, revision):
+                continue
+            check_cohere_space(folder)
         info = HfApi(token=False).model_info(repository, revision=revision, files_metadata=True)
         if info.sha != revision:
             raise ValueError("The model revision could not be verified.")
@@ -108,7 +133,7 @@ def download(destination, model):
                  any(fnmatch.fnmatch(s.rfilename, p) for p in PATTERNS))]
         if not files:
             raise ValueError("The model download contains no files.")
-        total = sum(f.size or 0 for f in files)
+        total = COHERE_SIZE if is_cohere else sum(f.size or 0 for f in files)
         completed = 0
         for asset in files:
             emit(f"Downloading {NAMES[name]}…", completed, total)
@@ -126,25 +151,27 @@ def download(destination, model):
 
             path = Path(hf_hub_download(repository, asset.rfilename, revision=revision,
                                        local_dir=folder, token=False, tqdm_class=Progress))
-            if asset.size is not None and path.stat().st_size != asset.size:
+            size = COHERE_SIZE if is_cohere else asset.size
+            checksum = COHERE_SHA256 if is_cohere else (asset.lfs and asset.lfs.sha256)
+            if size is not None and path.stat().st_size != size:
                 path.unlink()
                 raise ValueError("A model file is incomplete. Retry the download.")
-            if asset.lfs and asset.lfs.sha256:
+            if checksum:
                 emit("Verifying the downloaded model…")
                 with path.open("rb") as stream:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                if digest != asset.lfs.sha256:
+                if digest != checksum:
                     path.unlink()
                     raise ValueError("A model file could not be verified. Retry the download.")
-            completed += asset.size or 0
+            completed += size or 0
     # Relative interpreter links keep the entire speech folder movable.
     executable = runtime / "Environments" / model / ".venv/bin/python"
     if executable.is_symlink():
         target = executable.resolve()
-        if target.is_relative_to(runtime):
+        if target.is_relative_to(runtime.resolve()):
             temporary_link = executable.with_name(".python-relocatable")
             temporary_link.unlink(missing_ok=True)
-            temporary_link.symlink_to(os.path.relpath(target, executable.parent))
+            temporary_link.symlink_to(os.path.relpath(target, executable.parent.resolve()))
             temporary_link.replace(executable)
     emit("Checking the speech engine…")
     if model in {"parakeet-ultra", "cohere-transcribe-2.0"}:
@@ -167,4 +194,6 @@ if __name__ == "__main__":
         download(args.destination, args.model)
     except Exception as error:
         print(f"Installation failed: {error}", file=sys.stderr)
+        if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+            raise SystemExit(errno.ENOSPC)
         raise SystemExit(1)

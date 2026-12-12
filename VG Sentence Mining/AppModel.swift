@@ -15,6 +15,7 @@ import ScreenCaptureKit
     @Published private(set) var installingModel: TranscriptionModel?
     @Published private(set) var installationProgress: SpeechInstallProgress?
     @Published private(set) var installationError: String?
+    @Published private(set) var modelLoadError: String?
     private var installationTask: Task<Void, Never>?
     private var installationID = UUID()
     @Published private(set) var languagePreferences = LanguagePreferences.load()
@@ -184,6 +185,8 @@ import ScreenCaptureKit
     func loadModels() {
         guard canChangeTranscriptionModel else { return }
         installationError = nil
+        if let modelLoadError, error == modelLoadError { error = nil }
+        modelLoadError = nil
         refreshInstalledModels()
         guard installedModels.contains(transcriptionModel) else {
             modelsReady = false
@@ -202,7 +205,11 @@ import ScreenCaptureKit
                 try await speech.prepare(modelDirectory: directories.modelsDirectory, model: transcriptionModel)
                 modelsReady = true
                 status = "\(transcriptionModel.name) ready. Choose the game window."
-            } catch { self.error = error.localizedDescription; status = "Models could not load." }
+            } catch {
+                modelLoadError = error.localizedDescription
+                self.error = modelLoadError
+                status = "Models could not load."
+            }
         }
     }
 
@@ -212,6 +219,8 @@ import ScreenCaptureKit
 
     func installModel(_ choice: TranscriptionModel) {
         guard canChangeTranscriptionModel, choice.supports(language) else { return }
+        if let modelLoadError, error == modelLoadError { error = nil }
+        if choice != transcriptionModel { modelLoadError = nil }
         transcriptionModel = choice
         UserDefaults.standard.set(choice.rawValue, forKey: "transcriptionModel")
         modelsReady = false
@@ -281,6 +290,8 @@ import ScreenCaptureKit
         speechDirectories = directories
         directories.save()
         installationError = nil
+        if let modelLoadError, error == modelLoadError { error = nil }
+        modelLoadError = nil
         refreshInstalledModels()
         modelsReady = false
         loadingModels = true

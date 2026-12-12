@@ -1,4 +1,5 @@
 """Offline installer regression tests. Run in Docker; no model packages needed."""
+import errno
 import hashlib
 import importlib.util
 import json
@@ -15,6 +16,79 @@ spec.loader.exec_module(installer)
 
 
 class InstallerTests(unittest.TestCase):
+    def download_cohere(self, root, content, free):
+        model = "cohere-transcribe-2.0"
+        repository, revision, filename = installer.MODELS[model]
+        (root / "SpeechRuntime").mkdir(parents=True, exist_ok=True)
+        expected = b"good"
+        asset = types.SimpleNamespace(rfilename=filename, size=None, lfs=None)
+        info = lambda *args, **kwargs: types.SimpleNamespace(sha=revision, siblings=[asset])
+
+        def fetch(repo, name, revision, local_dir, **kwargs):
+            self.assertEqual(repo, repository)
+            local_dir.mkdir(parents=True, exist_ok=True)
+            target = local_dir / name
+            target.write_bytes(content)
+            return str(target)
+
+        hf = types.SimpleNamespace(HfApi=lambda **kwargs: types.SimpleNamespace(model_info=info), hf_hub_download=fetch)
+        with patch.object(Path, "home", return_value=root), \
+                patch.object(installer, "COHERE_SIZE", len(expected)), \
+                patch.object(installer, "COHERE_SHA256", hashlib.sha256(expected).hexdigest()), \
+                patch("shutil.disk_usage", return_value=types.SimpleNamespace(free=free)), \
+                patch.dict("sys.modules", {
+                    "huggingface_hub": hf, "tqdm": types.ModuleType("tqdm"), "tqdm.auto": types.SimpleNamespace(tqdm=object),
+                    "numpy": types.ModuleType("numpy"), "transcribe_cpp": types.ModuleType("transcribe_cpp"),
+                }), patch.object(installer, "emit"):
+            installer.download(root, model)
+
+    def test_cohere_checks_pinned_weights_without_remote_metadata(self):
+        for invalid in [b"bad!", b"x"]:
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with self.assertRaises(ValueError):
+                    self.download_cohere(root, invalid, free=10)
+                self.assertFalse((root / "SpeechRuntime/manifest.json").exists())
+                self.assertEqual(list((root / "Models").rglob("*.gguf")), [])
+
+    def test_cohere_preflight_accounts_for_partial_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(OSError) as caught:
+                self.download_cohere(root, b"good", free=2)
+            self.assertEqual(caught.exception.errno, errno.ENOSPC)
+            self.assertFalse((root / "SpeechRuntime/manifest.json").exists())
+            model = "cohere-transcribe-2.0"
+            revision = installer.MODELS[model][1]
+            cache = root / "Models" / model / revision / ".cache/huggingface/download"
+            cache.mkdir(parents=True, exist_ok=True)
+            (cache / "stale.incomplete").write_bytes(b"oversized")
+            (root / "other").write_bytes(b"go")
+            (cache / "link.incomplete").symlink_to(root / "other")
+            with self.assertRaises(OSError) as caught:
+                self.download_cohere(root, b"good", free=2)
+            self.assertEqual(caught.exception.errno, errno.ENOSPC)
+            (cache / "weights.incomplete").write_bytes(b"go")
+            self.download_cohere(root, b"good", free=2)
+            self.assertTrue((root / "SpeechRuntime/manifest.json").exists())
+
+    def test_installs_remain_portable_through_a_symlinked_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            real = parent / "actual"
+            alias = parent / "alias"
+            runtime = real / "SpeechRuntime"
+            interpreter = runtime / "Python/bin/python"
+            interpreter.parent.mkdir(parents=True)
+            interpreter.write_bytes(b"fixture")
+            link = Path("SpeechRuntime/Environments/cohere-transcribe-2.0/.venv/bin/python")
+            (real / link).parent.mkdir(parents=True)
+            (real / link).symlink_to(interpreter)
+            alias.symlink_to(real)
+            self.download_cohere(alias, b"good", free=10)
+            moved = real.rename(parent / "moved")
+            self.assertEqual((moved / link).read_bytes(), b"fixture")
+
     def test_cohere_reuses_verified_handy_weights_without_downloading(self):
         model = "cohere-transcribe-2.0"
         repository, revision, filename = installer.MODELS[model]
@@ -26,7 +100,7 @@ class InstallerTests(unittest.TestCase):
             cached = hub / "snapshots" / revision / filename
             cached.parent.mkdir(parents=True)
             cached.write_bytes(content)
-            with patch.object(Path, "home", return_value=root), \
+            with patch.object(Path, "home", return_value=root), patch("shutil.disk_usage", side_effect=AssertionError), \
                     patch.object(installer, "COHERE_SIZE", len(content)), \
                     patch.object(installer, "COHERE_SHA256", hashlib.sha256(content).hexdigest()), \
                     patch.dict("sys.modules", {

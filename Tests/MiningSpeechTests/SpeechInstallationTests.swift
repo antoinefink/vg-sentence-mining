@@ -47,6 +47,19 @@ import Testing
     #expect(update?.message == "done")
 }
 
+@Test func lowDiskSpaceDuringModelDownloadHasASpecificRecoveryMessage() async throws {
+    let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: log) }
+    try Data().write(to: log)
+    do {
+        try await InstallProcess().run(URL(fileURLWithPath: "/bin/sh"), ["-c", "exit \(ENOSPC)"], environment: nil, log: log)
+        Issue.record("An out-of-space download cannot be successful.")
+    } catch let error as MiningError {
+        #expect(error.localizedDescription.contains("disk space"))
+        #expect(error.localizedDescription.contains("another folder"))
+    }
+}
+
 @Test func interruptedInstallationDoesNotReplaceTheWorkingInterpreter() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

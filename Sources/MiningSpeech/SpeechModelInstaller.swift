@@ -228,6 +228,9 @@ final class InstallProcess: @unchecked Sendable {
         self.lock.lock(); let cancelled = self.cancelled; self.process = nil; self.lock.unlock()
         if cancelled { throw CancellationError() }
         if let readError { throw readError }
+        if process.terminationReason == .exit, process.terminationStatus == ENOSPC {
+            throw MiningError.message("There isn’t enough disk space for the model. Free space on the speech folder’s disk or choose another folder, then retry.")
+        }
         guard process.terminationStatus == 0 else {
             throw MiningError.message("Installation stopped. Check your internet connection and free disk space, then retry. Details are in SpeechRuntime/Logs/installation.log.")
         }

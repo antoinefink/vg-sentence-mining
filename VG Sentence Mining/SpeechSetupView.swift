@@ -23,6 +23,10 @@ struct SpeechModelLibrary: View {
                 Button("Show Installation Log") {
                     NSWorkspace.shared.open(model.speechDirectories.runtimeDirectory.appendingPathComponent("Logs/installation.log"))
                 }
+            } else if let error = model.modelLoadError, model.installingModel == nil {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
             ForEach(TranscriptionModel.allCases, id: \.self) { choice in
                 modelRow(choice)
@@ -84,6 +88,12 @@ struct SpeechModelLibrary: View {
                 Label("Active", systemImage: "checkmark")
                     .foregroundStyle(.secondary)
             } else if model.installingModel != choice {
+                if installed && selected && model.modelLoadError != nil {
+                    Button("Run Installer Again") { model.installModel(choice) }
+                        .disabled(!model.canChangeTranscriptionModel)
+                        .accessibilityLabel("Run the installer for \(choice.name) again")
+                        .help("Check the installed model files and download any missing files.")
+                }
                 Button(installed ? (selected ? "Load" : "Use Model") : "Install") {
                     if installed {
                         if selected { model.loadModels() } else { model.setTranscriptionModel(choice) }
