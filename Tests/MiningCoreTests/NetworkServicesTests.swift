@@ -442,6 +442,37 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
+    @Test func meguriRejectsMissingContentBeforeContactingTheCollection() async throws {
+        let network = session { _ in
+            Issue.record("Incomplete cards must not be sent")
+            throw URLError(.badServerResponse)
+        }
+        let audio = try AudioFixture.wave(amplitude: 0.1)
+        let client = AnkiClient(session: network)
+        for (term, text, image) in [("Wort", "Ein Wort.", Data()), (" ", "Ein Wort.", Data([1])), ("Wort", "\n", Data([1]))] {
+            await #expect(throws: MiningError.self) {
+                try await client.sendToMeguri(word: term, sentence: text,
+                    explanation: .init(dictionaryForm: "Wort", definition: "word", sentenceTranslation: "A word."),
+                    screenshot: image, sentenceAudio: audio, wordAudio: audio)
+            }
+        }
+    }
+
+    @Test func unreadableMeguriReceiptWarnsBeforeRetrying() async throws {
+        let network = session { request in
+            let body = request.url?.path == "/anki-hello" ? #"{"status":"connect","port":8765}"# :
+                #"{"success":true,"created":true,"id":true}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        let audio = try AudioFixture.wave(amplitude: 0.1)
+        let error = await #expect(throws: MiningError.self) {
+            try await AnkiClient(session: network).sendToMeguri(word: "Wort", sentence: "Ein Wort.",
+                explanation: .init(dictionaryForm: "Wort", definition: "word", sentenceTranslation: "A word."),
+                screenshot: Data([1]), sentenceAudio: audio, wordAudio: audio)
+        }
+        #expect(error?.localizedDescription.contains("Check your collection") == true)
+    }
+
     @Test func mapsMigakuFieldsAndAudioVocabularyModeWithoutChangingTemplates() async throws {
         let captured = Mutex<[URLRequest]>([])
         let names = ["Sentence", "Translation", "Target Word", "Definitions", "Screenshot", "Sentence Audio", "Word Audio", "Is Vocabulary Card", "Is Audio Card"]

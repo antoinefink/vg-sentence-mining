@@ -43,7 +43,8 @@ public struct AnkiClient: Sendable {
     public func send(word: String, sentence: String, explanation: WordExplanation, screenshot: Data?, sentenceAudio: Data, wordAudio: Data, configuration: AnkiNoteConfiguration) async throws -> Int64 {
         let fieldNames = try await fields(noteType: configuration.noteTypeName)
         try configuration.validate(fields: fieldNames)
-        guard CardDestination.anki(configuration).hasRequiredContent(sentence: sentence, explanation: explanation, hasScreenshot: screenshot?.isEmpty == false) else {
+        guard !word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              CardDestination.anki(configuration).hasRequiredContent(sentence: sentence, explanation: explanation, hasScreenshot: screenshot?.isEmpty == false) else {
             throw MiningError.message("Complete the fields selected in your Anki export settings.")
         }
         guard try await decks().contains(configuration.deckName) else { throw MiningError.message("The selected Anki deck is missing. Refresh Anki in Settings.") }
@@ -94,6 +95,10 @@ public struct AnkiClient: Sendable {
 
     public func sendToMeguri(word: String, sentence: String, explanation: WordExplanation,
                              screenshot: Data, sentenceAudio: Data, wordAudio: Data) async throws -> Int64 {
+        guard !word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              CardDestination.meguri.hasRequiredContent(sentence: sentence, explanation: explanation, hasScreenshot: !screenshot.isEmpty) else {
+            throw MiningError.message("Complete the card text and choose a screenshot before sending to Meguri.")
+        }
         let audio = try await Self.normalize(wordAudio: wordAudio, sentenceAudio: sentenceAudio)
         try Task.checkCancellation()
         guard try await isMeguri() else { throw Self.meguriUnavailable }
@@ -130,7 +135,10 @@ public struct AnkiClient: Sendable {
         let created: Bool?
         let id: Int64?
         let error: String?
-        var errorMessage: String? { error.flatMap { $0.isEmpty ? nil : $0 } }
+        var errorMessage: String? {
+            guard let message = error?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
+            return message
+        }
     }
 
     private static let meguriUnavailable = MiningError.message("Couldn’t reach Meguri. Keep it open with AnkiConnect enabled in Settings → Integrations.")
@@ -159,7 +167,12 @@ public struct AnkiClient: Sendable {
             }
             throw MiningError.message("Meguri’s mining bridge returned an unexpected response for /\(path).")
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        do { return try JSONDecoder().decode(T.self, from: data) }
+        catch {
+            throw MiningError.message(path == "receive"
+                ? "Meguri did not confirm the export. Check your collection before trying again."
+                : "Meguri’s mining bridge returned an unexpected response for /\(path).")
+        }
     }
 
     private func meguriResponse(_ path: String, payload: [String: Any]? = nil) async throws -> (Data, Int?) {
