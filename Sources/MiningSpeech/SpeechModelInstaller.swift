@@ -172,6 +172,7 @@ public final class SpeechModelInstaller: Sendable {
 }
 
 final class InstallProcess: @unchecked Sendable {
+    private let io = DispatchQueue(label: "io.antoine.vg.speech.installer", qos: .utility)
     private let lock = NSLock()
     private var process: Process?
     private var cancelled = false
@@ -185,7 +186,13 @@ final class InstallProcess: @unchecked Sendable {
 
     func run(_ executable: URL, _ arguments: [String], environment: [String: String]?, log: URL,
              progress: @escaping @Sendable (SpeechInstallProgress) -> Void = { _ in }) async throws {
-        try await Task.detached { try self.perform(executable, arguments, environment: environment, log: log, progress: progress) }.value
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            io.async {
+                continuation.resume(with: Result {
+                    try self.perform(executable, arguments, environment: environment, log: log, progress: progress)
+                })
+            }
+        }
     }
 
     private func perform(_ executable: URL, _ arguments: [String], environment: [String: String]?, log: URL,

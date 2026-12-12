@@ -24,7 +24,9 @@ final class SpeechWorker: @unchecked Sendable {
     private let input = Pipe()
     private let output = Pipe()
     private let lifecycle = NSLock()
-    private let io = NSLock()
+    // Blocking pipe operations must not occupy Swift's cooperative executor.
+    // Serialize requests and final descriptor cleanup, but never cancellation.
+    private let io = DispatchQueue(label: "io.antoine.vg.speech.worker", qos: .userInitiated)
     private var stopped = false
     private var pending = Data()
     private let model: TranscriptionModel
@@ -121,27 +123,30 @@ final class SpeechWorker: @unchecked Sendable {
 
     func shutdown() async {
         stop()
-        await Task.detached {
-            self.io.withLock {
+        await withCheckedContinuation { continuation in
+            io.async {
                 try? self.input.fileHandleForWriting.close()
                 try? self.output.fileHandleForReading.close()
                 if self.process.isRunning { self.process.waitUntilExit() }
+                continuation.resume()
             }
-        }.value
+        }
     }
 
     private func operation<T: Sendable>(timeout: TimeInterval, _ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            let result = await Task.detached { try self.perform(timeout: timeout, body) }.result
+            let result: Result<T, Error> = await withCheckedContinuation { continuation in
+                io.async {
+                    continuation.resume(returning: Result { try self.perform(timeout: timeout, body) })
+                }
+            }
             try Task.checkCancellation()
             return try result.get()
         } onCancel: { self.stop() }
     }
 
     private func perform<T>(timeout: TimeInterval, _ body: () throws -> T) throws -> T {
-        io.lock()
-        defer { io.unlock() }
         guard !isStopped() else { throw CancellationError() }
         let deadline = DispatchWorkItem { [weak self] in self?.stop() }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
@@ -166,7 +171,7 @@ final class SpeechWorker: @unchecked Sendable {
         defer { lifecycle.unlock() }
         guard !stopped else { return }
         stopped = true
-        // Only shutdown closes the descriptors after acquiring the I/O lock.
+        // Shutdown closes the descriptors once queued I/O has returned.
         SpeechProcess.terminate(process)
     }
 
