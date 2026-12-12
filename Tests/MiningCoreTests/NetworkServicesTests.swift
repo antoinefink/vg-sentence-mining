@@ -173,7 +173,7 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
         await #expect(throws: MiningError.self) { try await AnkiClient(session: network).fields(noteType: "Basic") }
     }
 
-    @Test(arguments: ["false", "true", "-1", "0", "1.25", "null", "123"])
+    @Test(arguments: ["false", "true", "-1", "0", "1.25", "null", "123", "timeout", "lost", "malformed", "rejection", "contradictory", "offline", "http500"])
     func optionalAnkiContentAndNoteConfirmation(receipt: String) async throws {
         let sent = Mutex<[Data]>([])
         let network = session { request in
@@ -186,6 +186,18 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
             case "modelFieldNames": result = ["Front", "Back"]
             case "addNote":
                 sent.withLock { $0.append(request.httpBody!) }
+                if receipt == "timeout" { throw URLError(.timedOut) }
+                if receipt == "lost" { throw URLError(.networkConnectionLost) }
+                if receipt == "offline" { throw URLError(.cannotConnectToHost) }
+                if receipt == "http500" {
+                    let failure = HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
+                    return (failure, Data("Server error".utf8))
+                }
+                if receipt == "contradictory" { return (response, Data(#"{"result":123,"error":"Anki error."}"#.utf8)) }
+                if receipt == "rejection" {
+                    let rejected = HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!
+                    return (rejected, Data(#"{"result":null,"error":"Choose another deck."}"#.utf8))
+                }
                 return (response, Data("{\"result\":\(receipt),\"error\":null}".utf8))
             default: throw MiningError.message("Unexpected action")
             }
@@ -199,9 +211,18 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
                 explanation: .init(dictionaryForm: "Wort", definition: "", sentenceTranslation: ""),
                 screenshot: nil, sentenceAudio: audio, wordAudio: audio, configuration: config)
             #expect(receipt == "123" && id == 123)
-        } catch is MiningError {
+        } catch let error as MiningError {
             #expect(receipt != "123")
+            if receipt == "rejection" {
+                #expect(error.localizedDescription == "Choose another deck.")
+            } else if receipt == "offline" {
+                #expect(error.localizedDescription.contains("Couldn’t reach"))
+            } else {
+                #expect(error.localizedDescription.contains("Check your collection"))
+                if receipt == "contradictory" { #expect(error.localizedDescription.contains("Anki error.")) }
+            }
         }
+        #expect(sent.withLock { $0.count } == 1)
         let payload = try #require(sent.withLock { $0.first })
         let body = try JSONSerialization.jsonObject(with: payload) as! [String: Any]
         let note = (body["params"] as! [String: Any])["note"] as! [String: Any]
@@ -333,6 +354,18 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
         #expect(profileReads.withLock { $0 } == 2)
     }
 
+    @Test(arguments: [URLError.Code.timedOut, .networkConnectionLost, .cannotConnectToHost])
+    func failedDiscoveryDoesNotImplyAPossibleWrite(code: URLError.Code) async throws {
+        let network = session { request in
+            let body = try #require(JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+            #expect(body["action"] as? String == "getActiveProfile")
+            throw URLError(code)
+        }
+        let error = await #expect(throws: MiningError.self) { try await AnkiClient(session: network).catalog() }
+        #expect(error?.localizedDescription.contains("Couldn’t reach") == true)
+        #expect(error?.localizedDescription.contains("Check your collection") == false)
+    }
+
     @Test(arguments: [true, false])
     func detectsMeguriWhenTheProfileActionIsUnsupported(collectionOpen: Bool) async throws {
         let paths = Mutex<[String]>([])
@@ -458,11 +491,24 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    @Test func unreadableMeguriReceiptWarnsBeforeRetrying() async throws {
+    @Test(arguments: ["true", "0", "-1", "null", "1.5", "{}", "timeout", "lost", "rejection", "contradictory"])
+    func unreadableMeguriReceiptWarnsBeforeRetrying(receipt: String) async throws {
+        let writes = Mutex(0)
         let network = session { request in
-            let body = request.url?.path == "/anki-hello" ? #"{"status":"connect","port":8765}"# :
-                #"{"success":true,"created":true,"id":true}"#
-            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if request.url?.path == "/anki-hello" { return (response, Data(#"{"status":"connect","port":8765}"#.utf8)) }
+            writes.withLock { $0 += 1 }
+            if receipt == "timeout" { throw URLError(.timedOut) }
+            if receipt == "lost" { throw URLError(.networkConnectionLost) }
+            if receipt == "rejection" {
+                let rejected = HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!
+                return (rejected, Data(#"{"error":"Choose a destination.","id":"invalid"}"#.utf8))
+            }
+            if receipt == "contradictory" {
+                return (response, Data(#"{"success":true,"created":true,"id":12,"error":"Choose a destination."}"#.utf8))
+            }
+            let body = receipt == "{}" ? receipt : #"{"success":true,"created":true,"id":\#(receipt)}"#
+            return (response, Data(body.utf8))
         }
         let audio = try AudioFixture.wave(amplitude: 0.1)
         let error = await #expect(throws: MiningError.self) {
@@ -470,7 +516,13 @@ private final class MockProtocol: URLProtocol, @unchecked Sendable {
                 explanation: .init(dictionaryForm: "Wort", definition: "word", sentenceTranslation: "A word."),
                 screenshot: Data([1]), sentenceAudio: audio, wordAudio: audio)
         }
-        #expect(error?.localizedDescription.contains("Check your collection") == true)
+        if receipt == "rejection" {
+            #expect(error?.localizedDescription == "Choose a destination.")
+        } else {
+            #expect(error?.localizedDescription.contains("Check your collection") == true)
+            if receipt == "contradictory" { #expect(error?.localizedDescription.contains("Choose a destination.") == true) }
+        }
+        #expect(writes.withLock { $0 } == 1)
     }
 
     @Test func mapsMigakuFieldsAndAudioVocabularyModeWithoutChangingTemplates() async throws {

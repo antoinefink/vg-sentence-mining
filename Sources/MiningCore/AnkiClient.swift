@@ -88,7 +88,7 @@ public struct AnkiClient: Sendable {
         ]
         guard let result = try await call("addNote", parameters: ["note": note]) as? NSNumber,
               CFGetTypeID(result) != CFBooleanGetTypeID(), let noteID = Int64(exactly: result), noteID > 0 else {
-            throw MiningError.message("Anki did not confirm that the note was added.")
+            throw Self.unconfirmed("Anki")
         }
         return noteID
     }
@@ -117,7 +117,7 @@ public struct AnkiClient: Sendable {
         ]
         let result: MeguriReceipt = try await meguriRequest("receive", payload: payload)
         guard result.success == true, result.created == true, let id = result.id, id > 0 else {
-            throw MiningError.message(result.errorMessage ?? "Meguri did not confirm that the note was added.")
+            throw Self.unconfirmed("Meguri")
         }
         return id
     }
@@ -134,21 +134,33 @@ public struct AnkiClient: Sendable {
         let success: Bool?
         let created: Bool?
         let id: Int64?
-        let error: String?
-        var errorMessage: String? {
-            guard let message = error?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
-            return message
-        }
     }
+    private struct ServiceFailure: Decodable { let error: String }
 
     private static let meguriUnavailable = MiningError.message("Couldn’t reach Meguri. Keep it open with AnkiConnect enabled in Settings → Integrations.")
+    private static let ankiUnavailable = MiningError.message("Couldn’t reach the card export service on port 8765. In Meguri, turn on AnkiConnect in Settings → Integrations. In Anki, enable the AnkiConnect add-on.")
+
+    private static func unconfirmed(_ app: String, message: String? = nil) -> MiningError {
+        let detail = message ?? "\(app) did not confirm the export."
+        return .message("\(detail) Check your collection before trying again.")
+    }
+
+    private static func connectionError(_ error: URLError, writingTo app: String?, unavailable: MiningError) -> Error {
+        switch error.code {
+        case .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet: return unavailable
+        case .timedOut, .networkConnectionLost:
+            // A write can succeed before we lose the reply.
+            return app.map { unconfirmed($0) } ?? unavailable
+        default: return error
+        }
+    }
 
     private func isMeguri() async throws -> Bool {
         do {
             let (data, status) = try await meguriResponse("anki-hello")
             guard status == 200, let hello = try? JSONDecoder().decode(MeguriHello.self, from: data) else { return false }
             return hello.status == "connect" && hello.port == endpoint.port
-        } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .timedOut {
+        } catch let error as URLError where [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .timedOut, .networkConnectionLost].contains(error.code) {
             return false
         }
     }
@@ -158,21 +170,24 @@ public struct AnkiClient: Sendable {
         let status: Int?
         do {
             (data, status) = try await meguriResponse(path, payload: payload)
-        } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .timedOut {
-            throw Self.meguriUnavailable
+        } catch let error as URLError {
+            throw Self.connectionError(error, writingTo: path == "receive" ? "Meguri" : nil, unavailable: Self.meguriUnavailable)
         }
-        guard status == 200 else {
-            if let message = (try? JSONDecoder().decode(MeguriReceipt.self, from: data))?.errorMessage {
+        let decoder = JSONDecoder()
+        if let failure = try? decoder.decode(ServiceFailure.self, from: data) {
+            let message = failure.error.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !message.isEmpty {
+                if path == "receive", let receipt = try? decoder.decode(MeguriReceipt.self, from: data), receipt.created == true {
+                    throw Self.unconfirmed("Meguri", message: message)
+                }
                 throw MiningError.message(message)
             }
+        }
+        guard status == 200, let result = try? decoder.decode(T.self, from: data) else {
+            if path == "receive" { throw Self.unconfirmed("Meguri") }
             throw MiningError.message("Meguri’s mining bridge returned an unexpected response for /\(path).")
         }
-        do { return try JSONDecoder().decode(T.self, from: data) }
-        catch {
-            throw MiningError.message(path == "receive"
-                ? "Meguri did not confirm the export. Check your collection before trying again."
-                : "Meguri’s mining bridge returned an unexpected response for /\(path).")
-        }
+        return result
     }
 
     private func meguriResponse(_ path: String, payload: [String: Any]? = nil) async throws -> (Data, Int?) {
@@ -197,14 +212,20 @@ public struct AnkiClient: Sendable {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request, delegate: LoopbackRequestDelegate())
-        } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .timedOut {
-            throw MiningError.message("Couldn’t reach the card export service on port 8765. In Meguri, turn on AnkiConnect in Settings → Integrations. In Anki, enable the AnkiConnect add-on.")
+        } catch let error as URLError {
+            throw Self.connectionError(error, writingTo: action == "addNote" ? "Anki" : nil, unavailable: Self.ankiUnavailable)
         }
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if let message = (body?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+            if action == "addNote", let result = body?["result"] as? NSNumber, result.int64Value > 0 {
+                throw Self.unconfirmed("Anki", message: message)
+            }
+            throw MiningError.message(message)
+        }
+        guard (response as? HTTPURLResponse)?.statusCode == 200, let body else {
+            if action == "addNote" { throw Self.unconfirmed("Anki") }
             throw MiningError.message("The service on port 8765 returned an unexpected AnkiConnect response.")
         }
-        if let error = body["error"] as? String { throw MiningError.message(error) }
         return body["result"] ?? NSNull()
     }
 }
