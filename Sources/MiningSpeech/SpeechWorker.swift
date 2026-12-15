@@ -2,6 +2,12 @@ import Foundation
 import Darwin
 import MiningCore
 
+/// One audio window failed, but the worker can still recognize later audio.
+struct RecognitionWindowError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 final class SpeechWorker: @unchecked Sendable {
     private struct Reply: Decodable {
         struct Word: Decodable { let text: String; let start: Double; let end: Double }
@@ -12,6 +18,7 @@ final class SpeechWorker: @unchecked Sendable {
         var id: String?
         var words: [Word]?
         var error: String?
+        var recoverable: Bool?
     }
     private struct Request: Encodable {
         let id: String
@@ -104,7 +111,10 @@ final class SpeechWorker: @unchecked Sendable {
             }
             let reply = try self.readReply()
             guard reply.id == request.id else { throw MiningError.message("The speech runtime returned an unexpected response. Reload the models.") }
-            if let error = reply.error { throw MiningError.message(error) }
+            if let error = reply.error {
+                if reply.recoverable == true { throw RecognitionWindowError(message: error) }
+                throw MiningError.message(error)
+            }
             guard let words = reply.words else { throw MiningError.message("The speech runtime returned no word timings.") }
             let duration = Double(audio.count) / 16000
             var previousStart = 0.0
@@ -152,6 +162,7 @@ final class SpeechWorker: @unchecked Sendable {
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
         defer { deadline.cancel() }
         do { return try body() }
+        catch let error as RecognitionWindowError { throw error }
         catch { stop(); throw error }
     }
 

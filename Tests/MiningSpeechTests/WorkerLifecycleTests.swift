@@ -167,6 +167,27 @@ func workerRejectsInvalidTimingsBeforeClippingTheLastWord(reply: String) async t
     await worker.shutdown()
 }
 
+@Test func oneFailedWindowLeavesTheWorkerReadyForLaterAudio() async throws {
+    let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: runtime) }
+    let worker = try fakeWorker(runtime: runtime, script: #"""
+    printf '%s\n' '{"kind":"ready","protocol":1,"model":"parakeet-ultra","glossarySupported":false}'
+    reply() { IFS= read -r line; id=$(printf '%s\n' "$line" | /usr/bin/sed -E 's/.*"id":"([^"]+)".*/\1/'); printf '{"id":"%s",%s}\n' "$id" "$1"; }
+    reply '"error":"This audio failed.","recoverable":true'
+    reply '"words":[{"text":"Weiter","start":0.1,"end":0.5}]'
+    reply '"error":"The request is invalid."'
+    reply '"words":[]'
+    """#)
+    let audio = Array(repeating: Float(0.1), count: 16_000)
+    try await worker.start()
+    await #expect(throws: RecognitionWindowError.self) { try await worker.transcribe(audio, language: .german, glossary: []) }
+    #expect(try await worker.transcribe(audio, language: .german, glossary: []).map(\.text) == ["Weiter"])
+    // Other errors still end the worker.
+    await #expect(throws: MiningError.self) { try await worker.transcribe(audio, language: .german, glossary: []) }
+    await #expect(throws: (any Error).self) { try await worker.transcribe(audio, language: .german, glossary: []) }
+    await worker.shutdown()
+}
+
 @Test func workerChecksTheReplySizeEvenWhenTheLastChunkIncludesANewline() async throws {
     let runtime = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: runtime) }

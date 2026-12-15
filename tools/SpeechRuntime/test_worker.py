@@ -235,6 +235,70 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(calls[0]["language"], "French")
         self.assertEqual(result["words"][0], {"text": "Bonjour", "start": 0.0, "end": 0.5})
 
+    def native_runner(self, transcribe):
+        runner = object.__new__(worker.Runner)
+        runner.model = "cohere-transcribe-2.0"
+        runner.truncated = type("OutputTruncated", (RuntimeError,), {})
+        calls = []
+        def run(audio, **kwargs):
+            calls.append(len(audio))
+            if transcribe(audio) is None:
+                raise runner.truncated("decode hit the cap")
+            text = transcribe(audio)
+            return types.SimpleNamespace(text=text, words=[types.SimpleNamespace(text=text, t0_ms=100, t1_ms=200)])
+        runner.session = types.SimpleNamespace(run=run)
+        return runner, calls
+
+    def test_repeating_output_keeps_dialogue_on_both_sides_of_the_pause(self):
+        # Loud speech, a pause at 3 seconds, then a different loud passage.
+        audio = [0.5] * 48000 + [0.0] * 3200 + [0.25] * 76800
+        runner, calls = self.native_runner(
+            lambda piece: None if len(piece) == len(audio) else "Hallo." if piece[0] == 0.5 else "Welt.")
+        result = runner.run(audio, "de", [])
+        self.assertEqual(result["text"], "Hallo. Welt.")
+        self.assertEqual([word["text"] for word in result["words"]], ["Hallo.", "Welt."])
+        self.assertAlmostEqual(result["words"][0]["start"], 0.1)
+        split = calls[1]
+        self.assertTrue(48000 <= split <= 51200, split)
+        self.assertAlmostEqual(result["words"][1]["start"], split / 16000 + 0.1)
+        self.assertEqual(sum(calls[1:]), len(audio))
+
+    def test_audio_that_always_repeats_is_skipped_with_bounded_retries(self):
+        runner, calls = self.native_runner(lambda piece: None)
+        with patch("sys.stderr"):
+            self.assertEqual(runner.run([0.1] * 128000, "de", []), {"text": "", "words": []})
+            self.assertEqual(len(calls), 7)
+            calls.clear()
+            self.assertEqual(runner.run([0.1] * 8000, "de", []), {"text": "", "words": []})
+        self.assertEqual(len(calls), 1)
+
+    def test_slow_retries_stop_before_recognition_falls_behind(self):
+        runner, calls = self.native_runner(lambda piece: None)
+        with patch("sys.stderr"), patch.object(worker.time, "monotonic", side_effect=[0, 3, 5, 6]):
+            self.assertEqual(runner.run([0.1] * 128000, "de", [])["words"], [])
+        self.assertEqual(len(calls), 3)
+
+    def test_nested_splits_accumulate_word_offsets(self):
+        runner, calls = self.native_runner(lambda piece: None if len(piece) > 71000 else "Wort.")
+        words = runner.run([0.1] * 128000, "de", [])["words"]
+        self.assertEqual(calls, [128000, 32800, 95200, 24600, 70600])
+        self.assertEqual(len(words), 3)
+        for word, offset in zip(words, [0, 32800, 57400]):
+            self.assertAlmostEqual(word["start"], offset / 16000 + 0.1)
+            self.assertAlmostEqual(word["end"], offset / 16000 + 0.2)
+
+    def test_silence_after_a_split_is_not_decoded(self):
+        runner, calls = self.native_runner(lambda piece: None if len(piece) == 128000 else "Wort.")
+        result = runner.run([0.5] * 64000 + [0.0] * 64000, "de", [])
+        self.assertEqual(result["text"], "Wort.")
+        self.assertEqual(calls, [128000, 64800])
+
+    def test_other_native_errors_are_not_treated_as_repetition(self):
+        runner, calls = self.native_runner(lambda piece: "")
+        runner.session = types.SimpleNamespace(run=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("backend")))
+        with self.assertRaisesRegex(RuntimeError, "backend"):
+            runner.run([0.1] * 128000, "de", [])
+
     def test_additional_languages_are_accepted(self):
         for code in ["en", "fr", "it", "pt", "nl", "pl", "ru", "uk", "cs", "da", "fi", "el", "hu", "ro", "sv", "tr", "id", "vi"]:
             with self.subTest(language=code):
@@ -302,17 +366,20 @@ sys.argv = [sys.argv[1], "--runtime", sys.argv[2], "--models", sys.argv[2], "--m
 raise SystemExit(w.main())
 '''
         with tempfile.TemporaryDirectory() as directory:
-            payloads = [request([0]), request([0.1]), request([0.1], glossary=["fail"])]
+            payloads = [request([0]), request([0.1]), request([0.1], glossary=["fail"]), request([0.1]), request([0.1], language="xx")]
             result = subprocess.run([sys.executable, "-c", script, str(WORKER), directory],
                                     input="\n".join(json.dumps(value) for value in payloads) + "\n", text=True,
                                     capture_output=True, check=True)
         lines = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 6)
         self.assertEqual(lines[0], {"kind": "ready", "protocol": 1, "model": "whisper-large-v3", "glossarySupported": True})
         self.assertEqual(lines[1]["words"], [])
         self.assertEqual(lines[2]["text"], "Hallo!")
         self.assertNotIn("private", lines[3]["error"])
-        self.assertEqual(result.stderr.count("native inference noise"), 2)
+        self.assertIs(lines[3]["recoverable"], True)
+        self.assertEqual(lines[4]["text"], "Hallo!")
+        self.assertNotIn("recoverable", lines[5])
+        self.assertEqual(result.stderr.count("native inference noise"), 3)
         self.assertIn("native loader noise", result.stderr)
         self.assertIn("python loader noise", result.stderr)
         self.assertIn("closed", result.stderr)

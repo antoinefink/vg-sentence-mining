@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import traceback
 import unicodedata
 
@@ -32,6 +33,8 @@ MODEL_LANGUAGES = {
 SAMPLE_RATE = 16000
 MAX_SAMPLES = SAMPLE_RATE * 32
 MAX_AUDIO_BASE64 = ((MAX_SAMPLES * 4 + 2) // 3) * 4
+# Splitting repeated output must not let recognition fall behind live capture.
+SPLIT_SECONDS = 4
 
 
 class RequestError(ValueError):
@@ -181,6 +184,13 @@ def is_silent(audio) -> bool:
     return not any(abs(sample) > 1e-5 for sample in audio)
 
 
+def quietest_split(audio) -> int:
+    """Find a pause in the middle half, so a split rarely cuts through a word."""
+    block = SAMPLE_RATE // 10
+    starts = range(len(audio) // 4, max(len(audio) // 4 + 1, 3 * len(audio) // 4 - block), block)
+    return min(starts, key=lambda start: sum(map(abs, audio[start:start + block]))) + block // 2
+
+
 def model_path(models: Path, name: str, metadata: dict) -> Path:
     relative = Path(metadata["path"])
     if relative.is_absolute():
@@ -212,7 +222,10 @@ class Runner:
                 os.environ["TRANSCRIBE_LIBRARY"] = str(runtime / manifest["native"]["library"])
             import transcribe_cpp
             self.native = transcribe_cpp.Model(path, backend="metal")
-            self.session = self.native.session()
+            # Cohere can repeat a laugh or scream until it reaches its token cap.
+            # 256 tokens leave room for 32 seconds of speech and halve that delay.
+            self.session = self.native.session(**({"n_ctx": 256} if model == "cohere-transcribe-2.0" else {}))
+            self.truncated = getattr(transcribe_cpp, "OutputTruncated", ())  # Absent from older runtimes.
         elif model == "whisper-large-v3":
             import mlx.core as mx
             module = importlib.import_module("mlx_whisper.transcribe")
@@ -246,11 +259,32 @@ class Runner:
                                              forced_aligner=self.aligner, return_chunks=True, max_new_tokens=2048)
             text, words = result.text, result.segments or []
         else:
-            result = self.session.run(audio, language=language, timestamps="word")
-            text = result.text
-            words = [{"text": word.text, "start": word.t0_ms / 1000, "end": word.t1_ms / 1000}
-                     for word in result.words]
+            return self.run_native(audio, language)
         return {"text": text, "words": normalized_words(text, words, len(audio) / SAMPLE_RATE)}
+
+    def run_native(self, audio, language: str, splits: int = 2, deadline: float | None = None) -> dict:
+        if deadline is None:
+            deadline = time.monotonic() + SPLIT_SECONDS
+        try:
+            result = self.session.run(audio, language=language, timestamps="word")
+        except self.truncated:
+            # The same audio always fails again, and the partial text has no word
+            # times. Shorter pieces break the repetition and keep nearby dialogue.
+            if splits == 0 or len(audio) < SAMPLE_RATE or time.monotonic() >= deadline:
+                print(f"Skipped {len(audio) / SAMPLE_RATE:.1f} s of audio with endlessly repeating output.", file=sys.stderr)
+                return {"text": "", "words": []}
+            middle = quietest_split(audio)
+            pieces = [(0, audio[:middle]), (middle / SAMPLE_RATE, audio[middle:])]
+            texts, words = [], []
+            for offset, piece in pieces:
+                if is_silent(piece):
+                    continue
+                part = self.run_native(piece, language, splits - 1, deadline)
+                texts.append(part["text"].strip())
+                words += [{**word, "start": word["start"] + offset, "end": word["end"] + offset} for word in part["words"]]
+            return {"text": " ".join(filter(None, texts)), "words": words}
+        words = [{"text": word.text, "start": word.t0_ms / 1000, "end": word.t1_ms / 1000} for word in result.words]
+        return {"text": result.text, "words": normalized_words(result.text, words, len(audio) / SAMPLE_RATE)}
 
     def close(self):
         if self.model in GGUF_MODELS:
@@ -313,7 +347,8 @@ def main() -> int:
                 emit({"id": request_id, "error": "The request JSON is invalid."})
             except Exception:
                 traceback.print_exc(file=sys.stderr)
-                emit({"id": request_id, "error": "Local speech recognition failed. Try this audio again."})
+                # The model is still loaded, so the app can continue with later audio.
+                emit({"id": request_id, "error": "Local speech recognition failed for this audio.", "recoverable": True})
     finally:
         runner.close()
         protocol.close()

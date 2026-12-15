@@ -101,6 +101,11 @@ and reap the previous process before loading the next one. Capture must stop
 before changing models. Model packages cannot make network connections from the
 worker. FluidAudio's speaker model remains a separate shared CoreML component.
 
+Laughs, screams or chants can make Cohere repeat itself until it reaches its token
+cap. The worker then splits that audio at its quietest point, at most twice, and
+omits a piece that still repeats. If a window fails for another reason, capture
+continues with the next overlapping window. Three consecutive failures stop capture.
+
 The worker preserves transcript punctuation and repairs malformed word intervals
 within each audio window. Repaired intervals are approximate. This does not cure
 recognition errors or hallucinations over music; review text before export.

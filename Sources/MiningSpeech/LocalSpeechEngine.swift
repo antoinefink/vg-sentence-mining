@@ -2,6 +2,7 @@
 @preconcurrency import FluidAudio
 import Foundation
 import MiningCore
+import OSLog
 
 /// A bounded, overlapping recognition window. Only the selected language is decoded.
 public actor LocalSpeechEngine {
@@ -15,6 +16,8 @@ public actor LocalSpeechEngine {
     private var language: GameLanguage = .german
     private var preparedModelDirectory: URL?
     private let rate = 16000
+    private var consecutiveFailures = 0
+    private let logger = Logger(subsystem: "io.antoine.vg-sentence-mining", category: "Recognition")
 
     public init() {}
 
@@ -62,6 +65,7 @@ public actor LocalSpeechEngine {
 
     public func discardSession() {
         audioBuffer.reset()
+        consecutiveFailures = 0
         stitcher = WindowStitcher(); diarizerOffset = 0; previousSpeakers = nil
         diarizer?.reset()
     }
@@ -84,7 +88,7 @@ public actor LocalSpeechEngine {
 
     public func recognizePending(glossary: [String] = []) async throws -> [SpokenWord] {
         guard let window = audioBuffer.next() else { return [] }
-        let words = try await recognize(window, glossary: glossary)
+        let words = try await recognizeOrSkip(window, glossary: glossary)
         audioBuffer.acknowledge(window)
         return words
     }
@@ -93,7 +97,7 @@ public actor LocalSpeechEngine {
         _ = try diarizer?.finalizeSession()
         var words: [SpokenWord] = []
         while let window = audioBuffer.next(final: true) {
-            words += try await recognize(window, glossary: glossary)
+            words += try await recognizeOrSkip(window, glossary: glossary)
             audioBuffer.acknowledge(window)
         }
         audioBuffer.reset()
@@ -112,6 +116,23 @@ public actor LocalSpeechEngine {
         let words = try await recognizer.transcribe(Array(audio[range]), language: language, glossary: glossary)
         return words.map { SpokenWord(text: $0.text, start: $0.start + offset, end: $0.end + offset, speaker: $0.speaker) }
             .filter { activity.contains($0) }
+    }
+
+    /// Windows overlap, so the next one usually covers a window that failed.
+    /// Repeated failures mean that the model itself needs attention.
+    private func recognizeOrSkip(_ window: RecognitionAudioBuffer.Window, glossary: [String]) async throws -> [SpokenWord] {
+        do {
+            let words = try await recognize(window, glossary: glossary)
+            consecutiveFailures = 0
+            return words
+        } catch let error as RecognitionWindowError {
+            consecutiveFailures += 1
+            logger.error("Recognition window failed: start_sample=\(window.startSample, privacy: .public), end_sample=\(window.endSample, privacy: .public), consecutive=\(self.consecutiveFailures, privacy: .public). \(error.message, privacy: .public)")
+            guard consecutiveFailures < 3 else {
+                throw MiningError.message("Speech recognition failed several times in a row. Details are in SpeechRuntime/Logs in your speech folder.")
+            }
+            return []
+        }
     }
 
     private func recognize(_ window: RecognitionAudioBuffer.Window, glossary: [String]) async throws -> [SpokenWord] {
